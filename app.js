@@ -3,7 +3,7 @@
 // from the passphrase (PBKDF2) and kept only on this device (IndexedDB, non-extractable CryptoKey).
 // An unlock link  <app url>#k=<passphrase>  derives + saves the key, then the fragment is stripped
 // (fragments never reach the server). Vietnamese-only UI.
-const VERSION = 9;
+const VERSION = 10;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -14,6 +14,9 @@ const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
 const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }, del(k) { try { localStorage.removeItem(k); } catch (_) {} } };
 const appEl = document.getElementById("app"), topEl = document.getElementById("top");
+function syncHeadH() { document.documentElement.style.setProperty("--head-h", Math.ceil(topEl.getBoundingClientRect().height) + "px"); }
+if (window.ResizeObserver) new ResizeObserver(syncHeadH).observe(topEl);
+window.addEventListener("resize", syncHeadH);
 const sheetEl = document.getElementById("sheet"), toastEl = document.getElementById("toast");
 let toastT; function toast(msg, ms = 2200) { toastEl.textContent = msg; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => toastEl.hidden = true, ms); }
 const verBadge = () => $("div", { id: "ver", cls: "ver" }, "Phiên bản " + VERSION);
@@ -224,7 +227,7 @@ function showUnlock(msg) {
   const paste = navigator.clipboard && navigator.clipboard.readText ? $("button", { cls: "ghost", id: "paste", on: { click: async () => {
     try { const t = await navigator.clipboard.readText(); if (t) { inp.value = t; go(); } } catch (_) { err.className = "fb bad"; err.textContent = "Không dán được. Hãy chạm giữ ô nhập và chọn Dán."; } } } }, "📋 Dán liên kết mở khoá") : null;
   inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=9", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
+  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=10", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
     $("p", { cls: "mut" }, "Nhập mật khẩu hoặc dán liên kết mở khoá một lần. Ứng dụng sẽ nhớ trên máy này."), inp, btn, paste ? $("div", { style: "margin-top:8px" }, paste) : null, err, verBadge())); }
 
 async function route() {
@@ -305,7 +308,7 @@ function renderLesson() {
   useTab(CUR.tabs["dung-tu"]); if (CUR.tabs["luyen-noi"]) speakTab(CUR.tabs["luyen-noi"]); resultTab(CUR.tabs["ket-qua"]);
   const nextBtn = (pane, i) => { const nx = tabs[i + 1]; if (nx) pane.append($("div", { style: "text-align:right;margin-top:18px" }, $("button", { cls: "pri", on: { click: () => go(`#/d/${date}/${nx[0]}`, true) } }, `Tiếp: ${nx[1]} ›`))); };
   tabs.forEach(([id], i) => nextBtn(CUR.tabs[id], i));
-  emit(); upd(); }
+  emit(); upd(); syncHeadH(); }
 
 const H = (pane, t) => pane.appendChild($("h3", {}, t));
 const P = (pane, t, cls) => pane.appendChild($("p", cls ? { cls } : {}, t));
@@ -407,6 +410,36 @@ function clipBlock(r, L) {
   return box;
 }
 
+
+function coreWord(front) { return (front || "").replace(/\.\.\.|…/g, " ").replace(/^[\s.!?…,;:]+|[\s.!?…,;:]+$/g, "").trim(); }
+function shuffleSeed(arr, seed) {
+  const a = arr.slice(); let h = 2166136261;
+  const str = String(seed);
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  for (let i = a.length - 1; i > 0; i--) { h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; const j = h % (i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a; }
+
+// Sticky word bank for fill-in sections (D, F). Chips stay on screen while the items scroll.
+function wordBank(kind, entries, isUsed, seed) {
+  const ordered = seed ? shuffleSeed(entries, seed) : entries.slice();
+  const wrap = $("div", { cls: "wbank compact", "data-wbank": kind });
+  const chipsBox = $("div", { cls: "wbchips" });
+  const chips = ordered.map(it => $("span", { cls: "wbchip", "data-wb": String(it.id) }, it.label));
+  chips.forEach(c => chipsBox.append(c));
+  const paint = () => { chips.forEach(c => c.classList.toggle("used", !!isUsed(c.getAttribute("data-wb")))); };
+  const toggle = $("button", { cls: "wbtoggle", type: "button", on: { click: () => {
+    const compact = wrap.classList.toggle("compact");
+    toggle.textContent = compact ? "Hiện tất cả" : "Thu gọn";
+  } } }, "Hiện tất cả");
+  wrap.append($("div", { cls: "wbhead" }, $("span", { cls: "wblabel" }, "Ngân hàng từ"), toggle), chipsBox);
+  toggle.hidden = entries.length <= 10;
+  const syncBankH = () => { const sec = wrap.closest(".exsec"); if (sec) sec.style.setProperty("--wbank-h", Math.ceil(wrap.getBoundingClientRect().height) + "px"); };
+  if (window.ResizeObserver) new ResizeObserver(syncBankH).observe(wrap);
+  requestAnimationFrame(syncBankH);
+  CUR.upd.push(paint); paint();
+  return wrap;
+}
+
 // ---- Phần 1 · Từ vựng
 function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab) || [];
   const segOf = w => { const i = L.vocab_script.findIndex(v => v.w === w); return i >= 0 ? vs[i] : null; };
@@ -438,8 +471,11 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
     paint(); pane.append($("div", { cls: "card", "data-c": i }, $("div", {}, $("b", {}, String.fromCharCode(97 + i) + ". "), it.q), btns, fb)); });
 
   // D (numbered; these numbers are the khó feedback numbers)
-  H(pane, "D. Gợi nhớ: điền từ vào chỗ trống");
-  P(pane, "Viết từ còn thiếu rồi bấm «Kiểm tra». Không cần gõ dấu. Câu nào khó thì chạm «🚩 Khó»; câu sai hoặc phải xem đáp án sẽ tự được đánh dấu.", "mut");
+  const dSec = $("div", { cls: "exsec", "data-exsec": "D" });
+  H(dSec, "D. Gợi nhớ: điền từ vào chỗ trống");
+  P(dSec, "Viết từ còn thiếu rồi bấm «Kiểm tra». Không cần gõ dấu. Câu nào khó thì chạm «🚩 Khó»; câu sai hoặc phải xem đáp án sẽ tự được đánh dấu.", "mut");
+  dSec.append(wordBank("D", L.D.map(it => ({ id: it.n, label: it.core || coreWord(it.a) })),
+    id => { const st = S.D[id] || S.D[+id]; return !!(st && st.done && !st.rev); }, CUR.date + ":D"));
   L.D.forEach(it => { const st = S.D[it.n] = S.D[it.n] || {};
     const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-d": it.n, value: st.v || "" });
     const fb = $("div", { cls: "fb" }), hint = $("div", { cls: "mut", hidden: !st.hint }, "Gợi ý: " + hintOf(it.a));
@@ -459,8 +495,8 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
     const bHint = $("button", { on: { click: () => { st.hint = true; hint.hidden = false; save(); } } }, "Gợi ý");
     const bRev = $("button", { on: { click: () => { if (st.done) return; st.rev = st.wrong = st.done = true; st.v = inp.value = it.a; paint(); upd(); } } }, "Xem đáp án");
     CUR.upd.push(() => kho.classList.toggle("on", isKho(it.n)));
-    paint(); pane.append($("div", { cls: "card", "data-dcard": it.n }, $("div", {}, $("b", {}, it.n + ". "), it.q), hint, inp, $("div", {}, bChk, bHint, bRev, kho), fb)); });
-  pane.append(khoBox());
+    paint(); dSec.append($("div", { cls: "card", "data-dcard": it.n }, $("div", {}, $("b", {}, it.n + ". "), it.q), hint, inp, $("div", {}, bChk, bHint, bRev, kho), fb)); });
+  pane.append(dSec); pane.append(khoBox());
 
   // E
   if (L.E) { H(pane, "E. Nối từ với định nghĩa"); P(pane, "Chọn định nghĩa đúng cho mỗi từ.", "mut");
@@ -473,7 +509,14 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
       paint(); pane.append($("div", { cls: "card" }, $("div", { cls: "w" }, String.fromCharCode(65 + i) + ". " + w), sel, fb)); }); }
 
   // F
-  if (L.F) { H(pane, "F. Điền từ"); pane.append($("p", {}, $("b", {}, "Ngân hàng từ: "), $("i", {}, L.F.bank.join(" · "))));
+  if (L.F) { const fSec = $("div", { cls: "exsec", "data-exsec": "F" });
+    H(fSec, "F. Điền từ");
+    P(fSec, "Chọn từ trong ngân hàng từ, rồi viết vào chỗ trống.", "mut");
+    fSec.append(wordBank("F", (function(){ const taken = new Set();
+      return (L.F.bank && L.F.bank.length ? L.F.bank : L.F.items.map(it => it.a)).map((w, i) => {
+        let idx = L.F.items.findIndex((it, j) => it.a === w && !taken.has(j)); if (idx < 0) idx = i; taken.add(idx);
+        return { id: idx, label: w }; }); })(),
+      id => { const st = S.F[id] || S.F[+id]; return !!(st && st.done && !st.rev); }, null));
     L.F.items.forEach((it, i) => { const st = S.F[i] = S.F[i] || {}; const fb = $("div", { cls: "fb" });
       const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-f": i, value: st.v || "" });
       const paint = () => { inp.disabled = !!st.done; inp.className = st.done ? (st.rev ? "bad" : "ok") : (st.lastBad ? "bad" : "");
@@ -483,7 +526,8 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
         if (right) st.done = true; st.lastBad = !right; paint(); upd(); };
       inp.addEventListener("keydown", e => { if (e.key === "Enter") chk(); }); inp.addEventListener("input", () => { st.v = inp.value; save(); });
       const rv = $("button", { on: { click: () => { if (st.done) return; if (st.first === undefined) st.first = false; st.done = st.rev = true; st.v = inp.value = it.a; paint(); upd(); } } }, "Xem đáp án");
-      paint(); pane.append($("div", { cls: "card" }, $("div", {}, $("b", {}, (i + 1) + ". "), it.q), inp, $("div", {}, $("button", { cls: "pri", on: { click: chk } }, "Kiểm tra"), rv), fb)); }); }
+      paint(); fSec.append($("div", { cls: "card" }, $("div", {}, $("b", {}, (i + 1) + ". "), it.q), inp, $("div", {}, $("button", { cls: "pri", on: { click: chk } }, "Kiểm tra"), rv), fb)); });
+    pane.append(fSec); }
 }
 
 // ---- khó feedback
