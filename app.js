@@ -1,0 +1,439 @@
+"use strict";
+// Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
+// from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
+const VERSION = 1;
+const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
+  for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
+    if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
+    else if (k === "cls") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k === "hidden" || k === "disabled") e[k] = !!v; else e.setAttribute(k, v === true ? "" : v); }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e; };
+const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }, del(k) { try { localStorage.removeItem(k); } catch (_) {} } };
+const appEl = document.getElementById("app"), topEl = document.getElementById("top");
+const sheetEl = document.getElementById("sheet"), toastEl = document.getElementById("toast");
+let toastT; function toast(msg, ms = 2200) { toastEl.textContent = msg; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => toastEl.hidden = true, ms); }
+
+// ---------------------------------------------------------------- crypto
+const te = new TextEncoder(), td = new TextDecoder();
+const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const b64e = u => { let s = ""; new Uint8Array(u).forEach(b => s += String.fromCharCode(b)); return btoa(s); };
+const normPw = s => (s || "").normalize("NFC").trim().toLowerCase();
+let META = null, KEY = null, AAD = null, INDEX = null;
+async function getMeta() { const r = await fetch("data/meta.json", { cache: "no-cache" }); if (!r.ok) throw new Error("meta");
+  META = await r.json(); AAD = te.encode(META.aad); return META; }
+async function deriveRaw(pw) {
+  const base = await crypto.subtle.importKey("raw", te.encode(normPw(pw)), "PBKDF2", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: b64d(META.salt), iterations: META.iter }, base, 256)); }
+const aesKey = raw => crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+async function decryptWith(key, buf) { const u = new Uint8Array(buf);
+  return crypto.subtle.decrypt({ name: "AES-GCM", iv: u.slice(0, 12), additionalData: AAD }, key, u.slice(12)); }
+async function fetchBin(name, opts) { const r = await fetch("data/" + name, opts); if (!r.ok) throw new Error("HTTP " + r.status);
+  return decryptWith(KEY, await r.arrayBuffer()); }
+async function fetchJSON(name, opts) { return JSON.parse(td.decode(await fetchBin(name, opts))); }
+async function tryKey(raw) { const k = await aesKey(raw); await decryptWith(k, b64d(META.check)); return k; }
+
+// ---------------------------------------------------------------- text helpers (tone marks, case, punctuation ignored)
+function norm(s) { return (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d")
+  .toLowerCase().replace(/\.\.\.|…/g, " ").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim(); }
+function accepted(front) { let base = front.replace(/\+?\s*\([^)]*\)/g, " ").replace(/\+/g, " ");
+  const alts = new Set([norm(base)]); base.split("/").forEach(x => alts.add(norm(x)));
+  const parts = base.split("/"); if (parts.length === 2) { const pre = parts[0].trim().split(/\s+/); if (pre.length > 1) alts.add(norm(pre.slice(0, -1).join(" ") + " " + parts[1])); }
+  alts.delete(""); return [...alts]; }
+const checkWord = (input, front) => { const n = norm(input); return !!n && accepted(front).includes(n); };
+function hintOf(front) { const b = front.replace(/\+?\s*\([^)]*\)/g, " ").replace(/\.\.\.|…/g, " … ").split("/")[0].trim();
+  return b.split(/\s+/).map(w => w === "…" ? "…" : w[0] + "_".repeat(Math.max(w.length - 1, 1))).join(" "); }
+const gCheck = (input, it) => { const n = norm(input); return !!n && [it.a, ...(it.alts || [])].map(norm).includes(n); };
+function lcsDiff(a, b) { const A = a.map(norm), B = b.map(norm), n = A.length, m = B.length, T = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) { if (A[i] === B[j]) { out.push(["ok", a[i]]); i++; j++; } else if (T[i + 1][j] >= T[i][j + 1]) out.push(["miss", a[i++]]); else out.push(["extra", b[j++]]); }
+  while (i < n) out.push(["miss", a[i++]]); while (j < m) out.push(["extra", b[j++]]);
+  return { ops: out, hit: T[0][0], total: n }; }
+const words = s => (s || "").split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
+const THU = ["Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
+function dateVi(d) { const [y, m, dd] = d.split("-").map(Number); const w = new Date(y, m - 1, dd).getDay(); return `${THU[w]}, ${dd}/${m}/${y}`; }
+const fmtT = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+// ---------------------------------------------------------------- audio (one shared element; decrypted tracks as blob URLs)
+const AP = new Audio(); AP.preload = "auto";
+const AU = { urls: {}, pending: {}, stopAt: null, owner: null, subs: new Set() };
+function emit() { AU.subs.forEach(f => { try { f(); } catch (_) {} }); }
+["play", "pause", "ended", "timeupdate", "seeked", "loadedmetadata"].forEach(ev => AP.addEventListener(ev, () => { checkStop(); emit(); }));
+function checkStop() { if (AU.stopAt != null && AP.currentTime >= AU.stopAt) { AP.pause(); AU.stopAt = null; } }
+(function tick() { if (!AP.paused && AU.stopAt != null) checkStop(); requestAnimationFrame(tick); })();
+function trackUrl(k) { const a = CUR && CUR.L.audio[k]; if (!a) return Promise.reject(new Error("no track"));
+  const id = CUR.date + ":" + k;
+  if (AU.urls[id]) return Promise.resolve(AU.urls[id]);
+  if (!AU.pending[id]) AU.pending[id] = fetchBin(a.f).then(b => { AU.urls[id] = URL.createObjectURL(new Blob([b], { type: "audio/mpeg" })); emit(); return AU.urls[id]; })
+    .catch(e => { delete AU.pending[id]; throw e; });
+  return AU.pending[id]; }
+const ready = k => !!(CUR && AU.urls[CUR.date + ":" + k]);
+function playRange(k, s, e, owner) {
+  const url = CUR && AU.urls[CUR.date + ":" + k];
+  if (!url) { toast("Đang tải âm thanh…"); trackUrl(k).then(() => playRange(k, s, e, owner)).catch(() => toast("Không tải được âm thanh. Kiểm tra mạng rồi thử lại.")); return; }
+  AU.stopAt = e == null ? null : e; AU.owner = owner;
+  if (AP.dataset.k !== CUR.date + ":" + k) { AP.src = url; AP.dataset.k = CUR.date + ":" + k; }
+  const seek = () => { try { if (Math.abs(AP.currentTime - s) > 0.05) AP.currentTime = s; } catch (_) {} };
+  if (AP.readyState >= 1) seek(); else AP.addEventListener("loadedmetadata", seek, { once: true });
+  const p = AP.play(); if (p && p.catch) p.catch(err => { if (err && err.name === "NotAllowedError") toast("Chạm thêm lần nữa để nghe."); });
+  emit(); }
+function stopAudio() { if (!AP.paused) AP.pause(); AU.stopAt = null; AU.owner = null; emit(); }
+const isOn = (k, owner) => !AP.paused && AU.owner === owner && AP.dataset.k === (CUR && CUR.date + ":" + k);
+const curT = k => AP.dataset.k === (CUR && CUR.date + ":" + k) ? AP.currentTime : null;
+
+function player(k, label) {
+  const a = CUR.L.audio[k]; if (!a) return null;
+  const owner = "full:" + k;
+  const btn = $("button", { cls: "pp", "aria-label": "Phát" }, "▶");
+  const range = $("input", { type: "range", min: 0, max: a.dur || 1, step: "0.1", value: 0 });
+  const t = $("span", { cls: "t" }, `0:00 / ${fmtT(a.dur)}`);
+  let dragging = false;
+  btn.addEventListener("click", () => {
+    if (isOn(k, owner)) { AP.pause(); return; }
+    const resume = AU.owner === owner && curT(k) != null ? AP.currentTime : +range.value || 0;
+    playRange(k, resume >= (a.dur - 0.3) ? 0 : resume, null, owner); });
+  range.addEventListener("input", () => { dragging = true; t.textContent = `${fmtT(range.value)} / ${fmtT(a.dur)}`; });
+  range.addEventListener("change", () => { dragging = false; if (AU.owner === owner && curT(k) != null) { try { AP.currentTime = +range.value; } catch (_) {} } });
+  AU.subs.add(() => { const on = isOn(k, owner); btn.textContent = on ? "⏸" : "▶"; btn.setAttribute("aria-label", on ? "Tạm dừng" : "Phát");
+    if (AU.owner === owner && curT(k) != null && !dragging) { range.value = AP.currentTime; t.textContent = `${fmtT(AP.currentTime)} / ${fmtT(a.dur)}`; } });
+  return $("div", { cls: "card player", "data-player": k }, btn, $("div", { cls: "grow" }, $("div", { cls: "w" }, label), range, t)); }
+
+function segBtn(k, seg, label, title, owner) {
+  if (!seg) return null;
+  const b = $("button", { cls: "mini", "aria-label": title, on: { click: ev => { ev.stopPropagation(); if (isOn(k, owner)) stopAudio(); else playRange(k, seg[0], seg[1], owner); } } }, label);
+  AU.subs.add(() => b.classList.toggle("on", isOn(k, owner)));
+  return b; }
+
+// ---------------------------------------------------------------- glossary sheet
+function rich(parts, L) { return parts.map(p => typeof p === "string" ? p :
+  $("button", { cls: "gw", type: "button", on: { click: ev => { ev.stopPropagation(); showGloss(L.gloss[p[1]]); } } }, p[0])); }
+function showGloss(g) { if (!g) return; sheetEl.innerHTML = "";
+  sheetEl.append($("div", { cls: "w" }, g.w), $("div", {}, g.def), g.ex ? $("div", { cls: "mut", style: "margin-top:6px" }, $("i", {}, "Ví dụ: "), g.ex) : null,
+    $("div", { style: "text-align:right" }, $("button", { on: { click: hideSheet } }, "Đóng")));
+  sheetEl.hidden = false; }
+function hideSheet() { sheetEl.hidden = true; }
+document.addEventListener("click", ev => { if (!sheetEl.hidden && !sheetEl.contains(ev.target) && !ev.target.classList.contains("gw")) hideSheet(); }, true);
+
+// ---------------------------------------------------------------- boot / unlock
+async function boot() {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  try { await getMeta(); } catch (e) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không kết nối được. Hãy thử lại khi có mạng.")); return; }
+  const saved = LS.get("bh.key", null);
+  if (saved && saved.salt === META.salt) { try { KEY = await tryKey(b64d(saved.k)); } catch (_) { KEY = null; } }
+  window.addEventListener("hashchange", route);
+  route(); }
+function showUnlock(msg) {
+  topEl.innerHTML = ""; appEl.innerHTML = "";
+  const inp = $("input", { type: "password", id: "pw", autocomplete: "current-password", autocapitalize: "off", autocorrect: "off", spellcheck: "false", placeholder: "Mật khẩu" });
+  const err = $("div", { cls: "fb bad", id: "pwerr" }, msg || "");
+  const go = async () => { if (!inp.value.trim()) return; btn.disabled = true; err.textContent = "Đang mở khoá…"; err.className = "fb mut";
+    try { const raw = await deriveRaw(inp.value); KEY = await tryKey(raw); LS.set("bh.key", { salt: META.salt, k: b64e(raw) }); route(); }
+    catch (_) { err.className = "fb bad"; err.textContent = "Mật khẩu không đúng. Thử lại nhé."; btn.disabled = false; } };
+  const btn = $("button", { cls: "pri", id: "unlock", on: { click: go } }, "Mở khoá");
+  inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png", alt: "" }), $("h2", {}, "Bài học tiếng Việt"),
+    $("p", { cls: "mut" }, "Nhập mật khẩu một lần. Ứng dụng sẽ nhớ trên điện thoại này."), inp, btn, err)); }
+
+async function route() {
+  hideSheet();
+  if (!KEY) return showUnlock();
+  const h = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  if (h[0] === "d" && h[1]) return openLesson(h[1], h[2]);
+  stopAudio(); CUR = null; return showLibrary(); }
+function go(hash, replace) { if (replace) { history.replaceState(null, "", hash); route(); } else location.hash = hash; }
+
+// ---------------------------------------------------------------- library
+const stKey = d => "bh.s." + d;
+function lessonStats(d, nD) { const S = LS.get(stKey(d), null); if (!S) return null;
+  const done = Object.values(S.D || {}).filter(x => x.done).length; return { done, nD, sent: S.sent }; }
+async function showLibrary() {
+  topEl.innerHTML = ""; topEl.append($("div", { cls: "bar" }, $("h1", {}, "📚 Thư viện bài học")));
+  if (!INDEX || !appEl.querySelector(".lib")) { appEl.innerHTML = ""; appEl.append($("p", { cls: "mut center" }, "Đang tải…")); }
+  try { INDEX = await fetchJSON("index.bin", { cache: "no-cache" }); }
+  catch (e) { if (!INDEX) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không tải được danh sách bài học. Hãy thử lại khi có mạng.")); return; } }
+  if (CUR) return;
+  appEl.innerHTML = "";
+  const list = $("div", { cls: "lib" });
+  INDEX.lessons.forEach((l, i) => { const st = lessonStats(l.date, l.nD);
+    const pct = st && l.nD ? Math.round(100 * st.done / l.nD) : 0;
+    list.append($("div", { cls: "card", role: "link", tabindex: 0, "data-date": l.date, on: { click: () => go("#/d/" + l.date) } },
+      $("div", { cls: "date" }, $("span", {}, dateVi(l.date)), i === 0 ? $("span", { cls: "pill new" }, "Mới nhất") : null),
+      $("div", { cls: "topic" }, l.topic),
+      $("div", {}, (l.grammar || []).map(g => $("span", { cls: "pill" }, g))),
+      st ? $("div", { cls: "mut", style: "margin-top:6px" }, `Phần D: ${st.done}/${l.nD} câu`, st.sent ? $("span", { cls: "pill ok2", style: "margin-left:6px" }, "✓ Đã gửi phản hồi") : null) : null,
+      $("div", { cls: "prog" }, $("i", { style: `width:${pct}%` })))); });
+  appEl.append($("p", { cls: "mut" }, `${INDEX.lessons.length} bài · bài mới xuất hiện ở đây mỗi cuối tuần.`), list,
+    $("div", { cls: "foot mut" }, $("button", { cls: "ghost", on: { click: () => location.reload() } }, "🔄 Tải lại"),
+      $("button", { cls: "ghost", on: { click: () => { if (confirm("Khoá ứng dụng? Lần sau bạn sẽ cần nhập lại mật khẩu.")) { LS.del("bh.key"); KEY = null; route(); } } } }, "🔒 Khoá"),
+      $("div", {}, "phiên bản " + VERSION))); }
+
+// ---------------------------------------------------------------- lesson
+let CUR = null;   // { date, L, S, tabs: {id: pane}, upd: [] }
+const TABS = [["tu-vung", "Từ vựng"], ["nghe", "Nghe"], ["ngu-phap", "Ngữ pháp"], ["dung-tu", "Dùng từ"], ["ket-qua", "Kết quả"]];
+async function openLesson(date, tab) {
+  if (!CUR || CUR.date !== date) {
+    stopAudio(); AU.subs.clear();
+    if (!INDEX) { try { INDEX = await fetchJSON("index.bin", { cache: "no-cache" }); } catch (_) {} }
+    const meta = INDEX && INDEX.lessons.find(l => l.date === date);
+    if (!meta) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không tìm thấy bài này."), $("button", { on: { click: () => go("#/") } }, "← Thư viện")); return; }
+    appEl.innerHTML = ""; appEl.append($("p", { cls: "mut center" }, "Đang mở bài học…"));
+    let L; try { L = await fetchJSON(meta.f); } catch (e) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không tải được bài học. Hãy thử lại khi có mạng.")); return; }
+    for (const k in AU.urls) if (!k.startsWith(date + ":")) { URL.revokeObjectURL(AU.urls[k]); delete AU.urls[k]; delete AU.pending[k]; }
+    AP.removeAttribute("src"); delete AP.dataset.k;
+    CUR = { date, L, S: Object.assign({ C: {}, D: {}, E: {}, F: {}, G: {}, Gw: {}, dict: {}, q: {}, use: {}, kho: {}, sent: null }, LS.get(stKey(date), {})), tabs: {}, upd: [] };
+    renderLesson();
+    // fetch audio in the background so taps play instantly (listening first)
+    ["listening_normal", "listening_slow", "dictation", "vocab"].reduce((p, k) => p.then(() => L.audio[k] && trackUrl(k).catch(() => {})), Promise.resolve());
+  }
+  const valid = TABS.map(t => t[0]).filter(id => CUR.tabs[id]);
+  if (!valid.includes(tab)) tab = CUR.S.tab && valid.includes(CUR.S.tab) ? CUR.S.tab : valid[0];
+  for (const [id, pane] of Object.entries(CUR.tabs)) pane.hidden = id !== tab;
+  topEl.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  const tb = topEl.querySelector(`.tab[data-tab="${tab}"]`); if (tb && tb.scrollIntoView) tb.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (CUR.S.tab !== tab) { CUR.S.tab = tab; save(); window.scrollTo(0, 0); }
+}
+let saveT; function save() { clearTimeout(saveT); const c = CUR; saveT = setTimeout(() => c && LS.set(stKey(c.date), c.S), 150); }
+function upd() { save(); CUR.upd.forEach(f => f()); }
+
+function renderLesson() {
+  const { L, date } = CUR;
+  topEl.innerHTML = "";
+  const tabs = TABS.filter(([id]) => id !== "ngu-phap" || L.G);
+  topEl.append($("div", { cls: "bar" }, $("button", { cls: "ghost", id: "back", on: { click: () => go("#/") } }, "‹ Thư viện"), $("h1", {}, dateVi(date))),
+    $("nav", { cls: "tabs" }, tabs.map(([id, label]) => $("button", { cls: "tab", "data-tab": id, on: { click: () => go(`#/d/${date}/${id}`, true) } }, label))));
+  appEl.innerHTML = "";
+  const head = $("div", {}, $("h2", { style: "margin-top:.4em" }, L.topic), $("p", { cls: "mut" }, "Khoảng 30 phút · " + (L.times || "")));
+  appEl.append(head);
+  for (const [id] of tabs) { const pane = $("section", { cls: "tabpane", "data-pane": id, hidden: true }); CUR.tabs[id] = pane; appEl.append(pane); }
+  vocabTab(CUR.tabs["tu-vung"]); listenTab(CUR.tabs["nghe"]); if (L.G) grammarTab(CUR.tabs["ngu-phap"]);
+  useTab(CUR.tabs["dung-tu"]); resultTab(CUR.tabs["ket-qua"]);
+  const nextBtn = (pane, i) => { const nx = tabs[i + 1]; if (nx) pane.append($("div", { style: "text-align:right;margin-top:18px" }, $("button", { cls: "pri", on: { click: () => go(`#/d/${date}/${nx[0]}`, true) } }, `Tiếp: ${nx[1]} ›`))); };
+  tabs.forEach(([id], i) => nextBtn(CUR.tabs[id], i));
+  emit(); upd(); }
+
+const H = (pane, t) => pane.appendChild($("h3", {}, t));
+const P = (pane, t, cls) => pane.appendChild($("p", cls ? { cls } : {}, t));
+function revealBtn(label, content, onShow) { const box = $("div", { cls: "ans", hidden: true }, content);
+  const b = $("button", { on: { click: () => { box.hidden = false; b.disabled = true; onShow && onShow(); } } }, label); return [b, box]; }
+function feedbackText(ok, txt) { return ["fb " + (ok ? "ok" : "bad"), txt]; }
+
+// ---- Phần 1 · Từ vựng
+function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab) || [];
+  const segOf = w => { const i = L.vocab_script.findIndex(v => v.w === w); return i >= 0 ? vs[i] : null; };
+  pane.append($("h2", {}, "Phần 1 · Từ vựng"));
+  pane.append(player("vocab", "🎧 Âm thanh từ vựng: từ → khoảng lặng → câu ví dụ") || "");
+  pane.append($("details", {}, $("summary", {}, "📝 Bản viết: âm thanh từ vựng"),
+    $("div", { cls: "card" }, L.vocab_script.map((r, i) => $("div", { cls: "vrow" }, $("span", { cls: "n" }, i + 1), $("div", { cls: "body" }, $("div", { cls: "w" }, r.w), r.ex ? $("div", { cls: "ex" }, r.ex) : null))))));
+  const table = rows => $("div", { cls: "card" }, rows.map(r => { const sg = segOf(r.w);
+    return $("div", { cls: "vrow" }, $("span", { cls: "n" }, r.n), $("div", { cls: "body" },
+      $("div", {}, $("span", { cls: "w" }, r.w), sg ? segBtn("vocab", sg.w, "▶", "Nghe từ", "vw:" + r.n) : null),
+      L.has_defs && r.def ? $("div", { cls: "def" }, r.def) : null,
+      r.ex ? $("div", { cls: "ex" }, $("i", {}, r.ex), sg && sg.ex ? segBtn("vocab", sg.ex, "▶", "Nghe câu ví dụ", "ve:" + r.n) : null) : null)); }));
+  const tables = $("div", { hidden: !!S.hideTables },
+    $("h3", {}, `A. Từ mới (${L.new.length})`), table(L.new), $("h3", {}, `B. Ôn tập (${L.review.length})`), table(L.review));
+  const tgl = $("button", { id: "tglTables", on: { click: () => { S.hideTables = !S.hideTables; tables.hidden = S.hideTables; tgl.textContent = S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ"; save(); } } }, S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ");
+  pane.append($("p", { cls: "mut" }, "Học khoảng 4 phút, rồi ẩn bảng từ trước khi làm bài."), tgl, tables);
+
+  // C
+  H(pane, L.c_mode === "def" ? "C. Chọn từ đúng: định nghĩa → từ" : "C. Chọn từ đúng theo ngữ cảnh");
+  L.C.forEach((it, i) => { const st = S.C[i] = S.C[i] || {}; const fb = $("div", { cls: "fb" });
+    const btns = it.opts.map(o => $("button", { cls: "opt", on: { click: ev => { if (st.done) return;
+      const right = o === it.a; if (st.first === undefined) st.first = right;
+      if (right) st.done = true; else (st.bad = st.bad || []).push(o); paint(); upd(); } } }, o));
+    const paint = () => { btns.forEach(b => { b.classList.toggle("bad", !st.done && (st.bad || []).includes(b.textContent)); b.disabled = !!st.done; if (st.done && b.textContent === it.a) b.classList.add("ok"); });
+      if (st.done) [fb.className, fb.textContent] = feedbackText(true, "✓ Đúng rồi!"); else if ((st.bad || []).length) [fb.className, fb.textContent] = feedbackText(false, "✗ Chưa đúng, thử lại nhé."); };
+    paint(); pane.append($("div", { cls: "card", "data-c": i }, $("div", {}, $("b", {}, String.fromCharCode(97 + i) + ". "), it.q), btns, fb)); });
+
+  // D (numbered; these numbers are the khó feedback numbers)
+  H(pane, "D. Gợi nhớ: điền từ vào chỗ trống");
+  P(pane, "Viết từ còn thiếu rồi bấm «Kiểm tra». Không cần gõ dấu. Câu nào khó thì chạm «🚩 Khó»; câu sai hoặc phải xem đáp án sẽ tự được đánh dấu.", "mut");
+  L.D.forEach(it => { const st = S.D[it.n] = S.D[it.n] || {};
+    const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-d": it.n, value: st.v || "" });
+    const fb = $("div", { cls: "fb" }), hint = $("div", { cls: "mut", hidden: !st.hint }, "Gợi ý: " + hintOf(it.a));
+    const kho = $("button", { cls: "kho", "data-kho": it.n, on: { click: () => { CUR.S.kho[it.n] = !isKho(it.n); paint(); upd(); } } }, "🚩 Khó");
+    const paint = () => { inp.disabled = !!st.done; inp.classList.toggle("ok", !!st.done && !st.rev); inp.classList.toggle("bad", !!st.rev || (!st.done && !!st.lastBad));
+      if (st.done && !st.rev) [fb.className, fb.textContent] = feedbackText(true, "✓ Đúng rồi! " + it.a);
+      else if (st.rev) [fb.className, fb.textContent] = feedbackText(false, "Đáp án: " + it.a);
+      else if (st.lastBad) [fb.className, fb.textContent] = feedbackText(false, "✗ Chưa đúng, thử lại nhé.");
+      else { fb.className = "fb"; fb.textContent = ""; }
+      kho.classList.toggle("on", isKho(it.n)); kho.textContent = isKho(it.n) ? "🚩 Khó ✓" : "🚩 Khó"; };
+    const chk = () => { if (st.done) return; st.v = inp.value;
+      if (checkWord(inp.value, it.a)) { st.done = true; st.lastBad = false; } else { st.wrong = true; st.lastBad = true; }
+      paint(); upd(); };
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") chk(); });
+    inp.addEventListener("input", () => { st.v = inp.value; st.lastBad = false; paint(); save(); });
+    const bChk = $("button", { cls: "pri", on: { click: chk } }, "Kiểm tra");
+    const bHint = $("button", { on: { click: () => { st.hint = true; hint.hidden = false; save(); } } }, "Gợi ý");
+    const bRev = $("button", { on: { click: () => { if (st.done) return; st.rev = st.wrong = st.done = true; st.v = inp.value = it.a; paint(); upd(); } } }, "Xem đáp án");
+    CUR.upd.push(() => kho.classList.toggle("on", isKho(it.n)));
+    paint(); pane.append($("div", { cls: "card", "data-dcard": it.n }, $("div", {}, $("b", {}, it.n + ". "), it.q), hint, inp, $("div", {}, bChk, bHint, bRev, kho), fb)); });
+  pane.append(khoBox());
+
+  // E
+  if (L.E) { H(pane, "E. Nối từ với định nghĩa"); P(pane, "Chọn định nghĩa đúng cho mỗi từ.", "mut");
+    L.E.words.forEach((w, i) => { const st = S.E[i] = S.E[i] || {}; const fb = $("div", { cls: "fb" });
+      const sel = $("select", { "data-e": i }, $("option", { value: "" }, "— chọn định nghĩa —"), L.E.defs.map((d, j) => $("option", { value: j }, `${j + 1}. ${d}`)));
+      const paint = () => { sel.value = st.v == null ? "" : String(st.v); sel.disabled = !!st.done; sel.className = st.v == null ? "" : (st.done ? "ok" : "bad");
+        if (st.v != null) [fb.className, fb.textContent] = feedbackText(!!st.done, st.done ? "✓ Đúng rồi!" : "✗ Chưa đúng, thử lại nhé."); };
+      sel.addEventListener("change", () => { if (sel.value === "") return; st.v = +sel.value; const right = st.v === L.E.key[i];
+        if (st.first === undefined) st.first = right; if (right) st.done = true; paint(); upd(); });
+      paint(); pane.append($("div", { cls: "card" }, $("div", { cls: "w" }, String.fromCharCode(65 + i) + ". " + w), sel, fb)); }); }
+
+  // F
+  if (L.F) { H(pane, "F. Điền từ"); pane.append($("p", {}, $("b", {}, "Ngân hàng từ: "), $("i", {}, L.F.bank.join(" · "))));
+    L.F.items.forEach((it, i) => { const st = S.F[i] = S.F[i] || {}; const fb = $("div", { cls: "fb" });
+      const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-f": i, value: st.v || "" });
+      const paint = () => { inp.disabled = !!st.done; inp.className = st.done ? (st.rev ? "bad" : "ok") : (st.lastBad ? "bad" : "");
+        if (st.done) [fb.className, fb.textContent] = feedbackText(!st.rev, (st.rev ? "Đáp án: " : "✓ Đúng rồi! ") + it.a);
+        else if (st.lastBad) [fb.className, fb.textContent] = feedbackText(false, "✗ Chưa đúng, thử lại nhé."); else fb.textContent = ""; };
+      const chk = () => { if (st.done) return; st.v = inp.value; const right = checkWord(inp.value, it.a); if (st.first === undefined) st.first = right;
+        if (right) st.done = true; st.lastBad = !right; paint(); upd(); };
+      inp.addEventListener("keydown", e => { if (e.key === "Enter") chk(); }); inp.addEventListener("input", () => { st.v = inp.value; save(); });
+      const rv = $("button", { on: { click: () => { if (st.done) return; if (st.first === undefined) st.first = false; st.done = st.rev = true; st.v = inp.value = it.a; paint(); upd(); } } }, "Xem đáp án");
+      paint(); pane.append($("div", { cls: "card" }, $("div", {}, $("b", {}, (i + 1) + ". "), it.q), inp, $("div", {}, $("button", { cls: "pri", on: { click: chk } }, "Kiểm tra"), rv), fb)); }); }
+}
+
+// ---- khó feedback
+function isKho(n) { const v = CUR.S.kho[n]; return v === undefined ? !!(CUR.S.D[n] && CUR.S.D[n].wrong) : !!v; }
+const khoList = () => CUR.L.D.map(it => it.n).filter(isKho);
+function khoMsg() { const k = khoList(); return (k.length ? "khó: " + k.join(", ") : "khó: không có") + ` (${CUR.date})`; }
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch (_) {
+  const ta = $("textarea", { style: "position:fixed;top:-100px;opacity:0" }); ta.value = t; document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch (_) {} ta.remove(); return ok; } }
+function markSent() { CUR.S.sent = { at: new Date().toISOString(), msg: khoMsg() }; upd(); }
+async function sendKho() { const msg = khoMsg();
+  if (navigator.share) { try { await navigator.share({ text: msg }); markSent(); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  if (await copyText(msg)) { markSent(); toast("Đã sao chép. Dán vào tin nhắn gửi cho mình nhé."); } else toast("Hãy chọn và sao chép dòng phía trên."); }
+function khoBox() { const line = $("div", { cls: "khoLine" }), info = $("div", { cls: "mut" });
+  const box = $("div", { cls: "card khoBox" }, $("div", { cls: "w" }, "📮 Gửi phản hồi phần D"),
+    $("div", { cls: "mut" }, "Những câu khó sẽ quay lại sớm hơn trong bài sau."), line,
+    $("button", { cls: "pri", "data-send": 1, on: { click: sendKho } }, "📤 Gửi"),
+    $("button", { "data-copy": 1, on: { click: async () => { if (await copyText(khoMsg())) { markSent(); toast("Đã sao chép."); } } } }, "📋 Sao chép"), info);
+  const paint = () => { line.textContent = khoMsg(); const s = CUR.S.sent;
+    info.textContent = s ? (s.msg === khoMsg() ? "✓ Đã gửi." : "Đã gửi trước đó: «" + s.msg + "». Bạn có thể gửi lại bản mới.") : ""; };
+  CUR.upd.push(paint); paint(); return box; }
+
+// ---- Phần 2 · Nghe hiểu (+ chép chính tả)
+function listenTab(pane) { const { L, S } = CUR, LI = L.listening, R = L.rich || {}, sg = L.seg || {};
+  pane.append($("h2", {}, "Phần 2 · Nghe hiểu"));
+  if (LI.title) H(pane, LI.title);
+  if (LI.intro) pane.append($("p", {}, R.intro ? rich(R.intro, L) : LI.intro));
+  pane.append($("ol", { cls: "steps" }, $("li", {}, "Đọc các câu hỏi bên dưới trước."), $("li", {}, "Nghe bản tốc độ bình thường, cố gắng hiểu ý chính."),
+    $("li", {}, "Nghe bản chậm, rồi trả lời câu hỏi."), $("li", {}, "Nghe lại từng câu nếu cần, sau đó mới hiện chữ.")));
+  H(pane, "Câu hỏi");
+  LI.questions.forEach((q, i) => { const ta = $("textarea", { placeholder: "Câu trả lời của bạn…", "data-q": i }); ta.value = S.q[i] || "";
+    ta.addEventListener("input", () => { S.q[i] = ta.value; save(); });
+    const [rb, rbox] = revealBtn("Xem câu trả lời mẫu", q.a);
+    pane.append($("div", { cls: "card" }, $("div", {}, $("b", {}, (i + 1) + ". "), q.q), ta, rb, rbox)); });
+  H(pane, "Nghe cả bài");
+  pane.append(player("listening_normal", "🎧 Tốc độ bình thường") || "", player("listening_slow", "🐢 Bản chậm (80%)") || "");
+  // story, line by line
+  H(pane, "Từng câu");
+  const hide = LS.get("bh.hideText", true);
+  const box = $("div", { cls: "card story" + (hide ? " hide" : ""), id: "story" });
+  const tg = $("button", { id: "tglText", on: { click: () => { const h = !box.classList.contains("hide"); box.classList.toggle("hide", h); LS.set("bh.hideText", h);
+    tg.textContent = h ? "👁 Hiện chữ" : "🙈 Ẩn chữ"; box.querySelectorAll(".line.shown").forEach(x => x.classList.remove("shown")); } } }, hide ? "👁 Hiện chữ" : "🙈 Ẩn chữ");
+  pane.append($("div", { cls: "toggle" }, $("span", { cls: "mut" }, "▶ nghe một câu · 🐢 nghe chậm · chạm từ gạch chân để xem nghĩa"), tg), box);
+  const rows = LI.lines.map((l, i) => { const n = sg.listening_normal && sg.listening_normal[i], s = sg.listening_slow && sg.listening_slow[i];
+    const row = $("div", { cls: "line", "data-line": i },
+      $("div", { cls: "btns" }, segBtn("listening_normal", n, "▶", "Nghe câu này", "ln:" + i), segBtn("listening_slow", s, "🐢", "Nghe chậm câu này", "ls:" + i)),
+      $("div", { cls: "txt", on: { click: () => row.classList.add("shown") } }, $("span", { cls: "sp" }, l.s), $("span", { cls: "say" }, R.lines ? rich(R.lines[i], L) : l.t)));
+    box.append(row); return row; });
+  let last = -1;
+  AU.subs.add(() => { let now = -1;
+    if (!AP.paused) for (const k of ["listening_normal", "listening_slow"]) { const t = curT(k), sgs = sg[k];
+      if (t != null && sgs) now = sgs.findIndex(x => t >= x[0] && t < x[1]); }
+    if (now !== last) { if (rows[last]) rows[last].classList.remove("now"); if (rows[now]) rows[now].classList.add("now"); last = now; } });
+  // dictation
+  if (L.dictation && L.dictation.length) { H(pane, "Chép chính tả");
+    pane.append(player("dictation", `🎧 ${L.dictation.length} câu, mỗi câu đọc chậm hai lần`) || "");
+    P(pane, "Nghe từng câu, viết lại những gì bạn nghe được rồi bấm «So sánh». Dấu thanh không tính.", "mut");
+    L.dictation.forEach((ans, i) => { const st = S.dict[i] = S.dict[i] || {};
+      const ta = $("textarea", { "data-dict": i, autocapitalize: "sentences", autocorrect: "off", spellcheck: "false", placeholder: "Viết câu bạn nghe được…" }); ta.value = st.v || "";
+      ta.addEventListener("input", () => { st.v = ta.value; save(); });
+      const out = $("div", { cls: "diff ans", hidden: true });
+      const show = () => { const r = lcsDiff(words(ans), words(st.v)); out.hidden = false; out.innerHTML = "";
+        out.append($("div", { cls: "w" }, `Đúng ${r.hit}/${r.total} từ`), $("div", {}, r.ops.map(([k, w]) => [$("span", { cls: "d-" + k }, w), " "])), $("div", { cls: "mut" }, "Đáp án: " + ans)); };
+      const goCmp = () => { st.v = ta.value; const r = lcsDiff(words(ans), words(st.v)); st.r = { hit: r.hit, total: r.total }; show(); upd(); };
+      if (st.r) show();
+      pane.append($("div", { cls: "card", "data-dcard2": i }, $("div", {}, $("b", {}, `Câu ${i + 1} `), segBtn("dictation", sg.dictation && sg.dictation[i], "▶ Nghe câu", "Nghe câu này", "dc:" + i)),
+        ta, $("button", { cls: "pri", on: { click: goCmp } }, "So sánh"), out)); });
+    pane.append($("p", { cls: "mut" }, "Chú thích: ", $("span", { cls: "d-ok" }, "đúng"), " · ", $("span", { cls: "d-miss" }, "thiếu / sai"), " · ", $("span", { cls: "d-extra" }, "thừa"))); }
+}
+
+// ---- Phần 3 · Ngữ pháp
+const GT = { choose: "Chọn cách nói đúng", fill: "Điền từ ngữ pháp còn thiếu", reorder: "Sắp xếp thành câu đúng", write: "Viết câu với mẫu đã học" };
+function grammarTab(pane) { const { L, S } = CUR, G = L.G, R = L.rich || {};
+  pane.append($("h2", {}, "Phần 3 · Ngữ pháp"));
+  P(pane, "Đọc giải thích và ví dụ của từng mẫu câu (các mẫu này đã xuất hiện trong hội thoại), rồi làm bài tập.", "mut");
+  H(pane, "Mẫu câu");
+  G.points.forEach((pt, i) => pane.append($("div", { cls: "card", "data-gpt": i }, $("div", { cls: "w" }, `${i + 1}. ${pt.pattern}`),
+    pt.explain ? $("div", {}, pt.explain) : null,
+    pt.examples.map((e, j) => $("div", { cls: "mut", style: "margin-top:4px" }, $("i", {}, "Ví dụ: "), R.gex && R.gex[i] && R.gex[i][j] ? rich(R.gex[i][j], L) : e)))));
+  H(pane, "Bài tập");
+  P(pane, "Ô điền và câu sắp xếp: không cần gõ dấu; chữ hoa, chữ thường và dấu câu không tính.", "mut");
+  G.ex.forEach((it, i) => { const st = S.G[i] = S.G[i] || {}; const fb = $("div", { cls: "fb" });
+    const tag = it.point != null && G.points[it.point] ? $("div", { cls: "mut" }, "Mẫu: " + G.points[it.point].pattern) : null;
+    const card = $("div", { cls: "card", "data-g": i, "data-gtype": it.type }, $("div", {}, $("b", {}, `${i + 1}. `), $("i", {}, GT[it.type] + ": "), it.q), tag);
+    if (it.type === "choose") {
+      const btns = it.opts.map(o => $("button", { cls: "opt", on: { click: () => { if (st.done) return; const right = o === it.a;
+        if (st.first === undefined) st.first = right; if (right) st.done = true; else (st.bad = st.bad || []).push(o); paint(); upd(); } } }, o));
+      const paint = () => { btns.forEach(b => { b.classList.toggle("bad", !st.done && (st.bad || []).includes(b.textContent)); b.disabled = !!st.done; if (st.done && b.textContent === it.a) b.classList.add("ok"); });
+        if (st.done) [fb.className, fb.textContent] = feedbackText(true, "✓ Đúng rồi!"); else if ((st.bad || []).length) [fb.className, fb.textContent] = feedbackText(false, "✗ Chưa đúng, thử lại nhé."); };
+      paint(); card.append(...btns, fb);
+    } else if (it.type === "fill" || it.type === "reorder") {
+      const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-gin": i, value: st.v || "" });
+      let chips = [];
+      const paint = () => { inp.disabled = !!st.done; inp.className = st.done ? (st.rev ? "bad" : "ok") : (st.lastBad ? "bad" : ""); chips.forEach(c => { if (st.done) c.disabled = true; });
+        if (st.done) [fb.className, fb.textContent] = feedbackText(!st.rev, (st.rev ? "Đáp án: " : "✓ Đúng rồi! ") + it.a);
+        else if (st.lastBad) [fb.className, fb.textContent] = feedbackText(false, "✗ Chưa đúng, thử lại nhé."); else fb.textContent = ""; };
+      const chk = () => { if (st.done) return; st.v = inp.value; const right = gCheck(inp.value, it); if (st.first === undefined) st.first = right;
+        if (right) st.done = true; st.lastBad = !right; paint(); upd(); };
+      inp.addEventListener("keydown", e => { if (e.key === "Enter") chk(); }); inp.addEventListener("input", () => { st.v = inp.value; st.lastBad = false; paint(); save(); });
+      if (it.type === "reorder") { const box = $("div", { cls: "chips" });
+        chips = it.chips.map(w => $("button", { cls: "chip", on: { click: ev => { ev.currentTarget.disabled = true; inp.value = (inp.value.trim() + " " + w).trim(); st.v = inp.value; st.lastBad = false; paint(); save(); } } }, w));
+        const clr = $("button", { on: { click: () => { if (st.done) return; inp.value = st.v = ""; chips.forEach(c => c.disabled = false); paint(); save(); } } }, "Xoá");
+        box.append(...chips); card.append($("div", { cls: "mut" }, "Chạm vào các từ theo đúng thứ tự (hoặc gõ cả câu):"), box, inp, $("div", {}, clr));
+      } else card.append(inp);
+      const rv = $("button", { on: { click: () => { if (st.done) return; if (st.first === undefined) st.first = false; st.done = st.rev = true; st.v = inp.value = it.a; paint(); upd(); } } }, "Xem đáp án");
+      card.append($("div", {}, $("button", { cls: "pri", on: { click: chk } }, "Kiểm tra"), rv), fb); paint();
+    } else {
+      const ta = $("textarea", { placeholder: "Viết câu của bạn ở đây…", "data-gw": i }); ta.value = S.Gw[i] || "";
+      ta.addEventListener("input", () => { S.Gw[i] = ta.value; upd(); });
+      const [rb, rbox] = revealBtn("Xem đáp án mẫu", it.a, () => { st.done = true; upd(); });
+      card.append(it.use && it.use.length ? $("div", { cls: "mut" }, "Dùng: ", $("i", {}, it.use.join(", "))) : null, ta, rb, rbox);
+    }
+    pane.append(card); }); }
+
+// ---- Phần 4 · Dùng từ
+function useTab(pane) { const { L, S } = CUR;
+  pane.append($("h2", {}, L.G ? "Phần 4 · Dùng từ" : "Phần 3 · Dùng từ"));
+  P(pane, "Với mỗi đề bài, viết 2–3 câu ngắn dùng các từ gợi ý, rồi so sánh với câu trả lời mẫu.", "mut");
+  L.use_it.forEach((u, i) => { const ta = $("textarea", { placeholder: "Viết ở đây…", "data-use": i }); ta.value = S.use[i] || "";
+    ta.addEventListener("input", () => { S.use[i] = ta.value; upd(); });
+    const [rb, rbox] = revealBtn("Xem câu trả lời mẫu", u.m);
+    pane.append($("div", { cls: "card" }, $("div", { cls: "w" }, `${i + 1}. ${u.p}`), u.use.length ? $("div", { cls: "mut" }, "Dùng từ: ", $("i", {}, u.use.join(", "))) : null, ta, rb, rbox)); }); }
+
+// ---- Kết quả
+function resultTab(pane) { const { L, S } = CUR;
+  pane.append($("h2", {}, "Kết quả"));
+  const tbl = $("table", { cls: "score", id: "score" }); pane.append($("div", { cls: "card" }, tbl));
+  const firstOk = (o, n) => `${Object.values(o).filter(x => x && x.first === true).length}/${n}`;
+  CUR.upd.push(() => { tbl.innerHTML = "";
+    const dOk = L.D.filter(it => S.D[it.n] && S.D[it.n].done && !S.D[it.n].wrong).length;
+    const rows = [["C. Chọn từ đúng (đúng ngay lần đầu)", firstOk(S.C, L.C.length)], ["D. Gợi nhớ (đúng không cần xem đáp án)", `${dOk}/${L.D.length}`]];
+    if (L.E) rows.push(["E. Nối từ (đúng ngay lần đầu)", firstOk(S.E, L.E.words.length)]);
+    if (L.F) rows.push(["F. Điền từ (đúng ngay lần đầu)", firstOk(S.F, L.F.items.length)]);
+    if (L.G) { const chk = L.G.ex.map((e, i) => [e, i]).filter(([e]) => e.type !== "write"), wr = L.G.ex.length - chk.length;
+      if (chk.length) rows.push(["Ngữ pháp (đúng ngay lần đầu)", `${chk.filter(([, i]) => S.G[i] && S.G[i].first === true).length}/${chk.length}`]);
+      if (wr) rows.push(["Ngữ pháp: viết câu (đã làm)", `${L.G.ex.filter((e, i) => e.type === "write" && ((S.Gw[i] || "").trim() || (S.G[i] && S.G[i].done))).length}/${wr}`]); }
+    const dv = Object.values(S.dict).filter(x => x && x.r);
+    if (L.dictation && L.dictation.length) rows.push(["Chép chính tả (số từ đúng)", dv.length ? `${dv.reduce((a, r) => a + r.r.hit, 0)}/${dv.reduce((a, r) => a + r.r.total, 0)} (${dv.length}/${L.dictation.length} câu)` : "chưa làm"]);
+    tbl.append(...rows.map(r => $("tr", {}, $("td", {}, r[0]), $("td", {}, r[1])))); });
+  pane.append(khoBox());
+  pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
+
+window.__test = { norm, checkWord, accepted, hintOf, lcsDiff, words, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+boot();

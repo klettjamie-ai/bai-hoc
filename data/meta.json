@@ -1,0 +1,8 @@
+{
+ "v": 1,
+ "kdf": "PBKDF2-SHA256",
+ "iter": 600000,
+ "salt": "PwyJsRIQUAGYcqSe/7STsA==",
+ "aad": "bai-hoc-v1",
+ "check": "cZ0W2TgtQOxSN2ZiPDPYB/l+l++IDH0O8Nd8S49woNsNNMAwhKo="
+}
