@@ -3,7 +3,7 @@
 // from the passphrase (PBKDF2) and kept only on this device (IndexedDB, non-extractable CryptoKey).
 // An unlock link  <app url>#k=<passphrase>  derives + saves the key, then the fragment is stripped
 // (fragments never reach the server). Vietnamese-only UI.
-const VERSION = 11;
+const VERSION = 12;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -227,7 +227,7 @@ function showUnlock(msg) {
   const paste = navigator.clipboard && navigator.clipboard.readText ? $("button", { cls: "ghost", id: "paste", on: { click: async () => {
     try { const t = await navigator.clipboard.readText(); if (t) { inp.value = t; go(); } } catch (_) { err.className = "fb bad"; err.textContent = "Không dán được. Hãy chạm giữ ô nhập và chọn Dán."; } } } }, "📋 Dán liên kết mở khoá") : null;
   inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=11", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
+  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=12", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
     $("p", { cls: "mut" }, "Nhập mật khẩu hoặc dán liên kết mở khoá một lần. Ứng dụng sẽ nhớ trên máy này."), inp, btn, paste ? $("div", { style: "margin-top:8px" }, paste) : null, err, verBadge())); }
 
 async function route() {
@@ -420,9 +420,17 @@ function shuffleSeed(arr, seed) {
   return a; }
 
 // Sticky word bank for fill-in sections (D, F). Chips stay on screen while the items scroll.
+// One chip per item, using the official answer text (not the stripped "core").
+// Slash/parenthetical forms stay visible so every typable answer can be found.
+function bankEntries(kind, L) {
+  if (kind === "D") return (L.D || []).map(it => ({ id: it.n, label: String(it.a || "").trim() }));
+  if (kind === "F" && L.F) return (L.F.items || []).map((it, i) => ({ id: i, label: String(it.a || "").trim() }));
+  return [];
+}
+const BANK_HUGE = 36; // collapse toggle only when the list is truly long; still starts expanded
 function wordBank(kind, entries, isUsed, seed) {
   const ordered = seed ? shuffleSeed(entries, seed) : entries.slice();
-  const wrap = $("div", { cls: "wbank compact", "data-wbank": kind });
+  const wrap = $("div", { cls: "wbank", "data-wbank": kind });
   const chipsBox = $("div", { cls: "wbchips" });
   const chips = ordered.map(it => $("span", { cls: "wbchip", "data-wb": String(it.id) }, it.label));
   chips.forEach(c => chipsBox.append(c));
@@ -430,9 +438,9 @@ function wordBank(kind, entries, isUsed, seed) {
   const toggle = $("button", { cls: "wbtoggle", type: "button", on: { click: () => {
     const compact = wrap.classList.toggle("compact");
     toggle.textContent = compact ? "Hiện tất cả" : "Thu gọn";
-  } } }, "Hiện tất cả");
+  } } }, "Thu gọn");
   wrap.append($("div", { cls: "wbhead" }, $("span", { cls: "wblabel" }, "Ngân hàng từ"), toggle), chipsBox);
-  toggle.hidden = entries.length <= 10;
+  toggle.hidden = entries.length < BANK_HUGE;
   const syncBankH = () => { const sec = wrap.closest(".exsec"); if (sec) sec.style.setProperty("--wbank-h", Math.ceil(wrap.getBoundingClientRect().height) + "px"); };
   if (window.ResizeObserver) new ResizeObserver(syncBankH).observe(wrap);
   requestAnimationFrame(syncBankH);
@@ -474,7 +482,7 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
   const dSec = $("div", { cls: "exsec", "data-exsec": "D" });
   H(dSec, "D. Gợi nhớ: điền từ vào chỗ trống");
   P(dSec, "Viết từ còn thiếu rồi bấm «Kiểm tra». Không cần gõ dấu. Câu nào khó thì chạm «🚩 Khó»; câu sai hoặc phải xem đáp án sẽ tự được đánh dấu.", "mut");
-  dSec.append(wordBank("D", L.D.map(it => ({ id: it.n, label: it.core || coreWord(it.a) })),
+  dSec.append(wordBank("D", bankEntries("D", L),
     id => { const st = S.D[id] || S.D[+id]; return !!(st && st.done && !st.rev); }, CUR.date + ":D"));
   L.D.forEach(it => { const st = S.D[it.n] = S.D[it.n] || {};
     const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-d": it.n, value: st.v || "" });
@@ -512,11 +520,8 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
   if (L.F) { const fSec = $("div", { cls: "exsec", "data-exsec": "F" });
     H(fSec, "F. Điền từ");
     P(fSec, "Chọn từ trong ngân hàng từ, rồi viết vào chỗ trống.", "mut");
-    fSec.append(wordBank("F", (function(){ const taken = new Set();
-      return (L.F.bank && L.F.bank.length ? L.F.bank : L.F.items.map(it => it.a)).map((w, i) => {
-        let idx = L.F.items.findIndex((it, j) => it.a === w && !taken.has(j)); if (idx < 0) idx = i; taken.add(idx);
-        return { id: idx, label: w }; }); })(),
-      id => { const st = S.F[id] || S.F[+id]; return !!(st && st.done && !st.rev); }, null));
+    fSec.append(wordBank("F", bankEntries("F", L),
+      id => { const st = S.F[id] || S.F[+id]; return !!(st && st.done && !st.rev); }, CUR.date + ":F"));
     L.F.items.forEach((it, i) => { const st = S.F[i] = S.F[i] || {}; const fb = $("div", { cls: "fb" });
       const inp = $("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "data-f": i, value: st.v || "" });
       const paint = () => { inp.disabled = !!st.done; inp.className = st.done ? (st.rev ? "bad" : "ok") : (st.lastBad ? "bad" : "");
@@ -824,5 +829,5 @@ function resultTab(pane) { const { L, S } = CUR;
   pane.append(khoBox());
   pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
 
-window.__test = { VERSION, KS, pwFrom, watchSW, fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+window.__test = { VERSION, KS, pwFrom, watchSW, fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, bankEntries, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
 boot();
