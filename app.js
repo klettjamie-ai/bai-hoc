@@ -1,7 +1,7 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
 // from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 1;
+const VERSION = 2;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -71,6 +71,7 @@ function trackUrl(k) { const a = CUR && CUR.L.audio[k]; if (!a) return Promise.r
   return AU.pending[id]; }
 const ready = k => !!(CUR && AU.urls[CUR.date + ":" + k]);
 function playRange(k, s, e, owner) {
+  if (typeof pauseYG === "function") pauseYG();
   const url = CUR && AU.urls[CUR.date + ":" + k];
   if (!url) { toast("Đang tải âm thanh…"); trackUrl(k).then(() => playRange(k, s, e, owner)).catch(() => toast("Không tải được âm thanh. Kiểm tra mạng rồi thử lại.")); return; }
   AU.stopAt = e == null ? null : e; AU.owner = owner;
@@ -79,7 +80,7 @@ function playRange(k, s, e, owner) {
   if (AP.readyState >= 1) seek(); else AP.addEventListener("loadedmetadata", seek, { once: true });
   const p = AP.play(); if (p && p.catch) p.catch(err => { if (err && err.name === "NotAllowedError") toast("Chạm thêm lần nữa để nghe."); });
   emit(); }
-function stopAudio() { if (!AP.paused) AP.pause(); AU.stopAt = null; AU.owner = null; emit(); }
+function stopAudio() { if (!AP.paused) AP.pause(); AU.stopAt = null; AU.owner = null; emit(); if (typeof pauseYG === "function") pauseYG(); }
 const isOn = (k, owner) => !AP.paused && AU.owner === owner && AP.dataset.k === (CUR && CUR.date + ":" + k);
 const curT = k => AP.dataset.k === (CUR && CUR.date + ":" + k) ? AP.currentTime : null;
 
@@ -192,7 +193,7 @@ async function openLesson(date, tab) {
   for (const [id, pane] of Object.entries(CUR.tabs)) pane.hidden = id !== tab;
   topEl.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   const tb = topEl.querySelector(`.tab[data-tab="${tab}"]`); if (tb && tb.scrollIntoView) tb.scrollIntoView({ block: "nearest", inline: "nearest" });
-  if (CUR.S.tab !== tab) { CUR.S.tab = tab; save(); window.scrollTo(0, 0); }
+  if (CUR.S.tab !== tab) { CUR.S.tab = tab; save(); window.scrollTo(0, 0); if (tab !== "tu-vung") pauseYG(); }
 }
 let saveT; function save() { clearTimeout(saveT); const c = CUR; saveT = setTimeout(() => c && LS.set(stKey(c.date), c.S), 150); }
 function upd() { save(); CUR.upd.forEach(f => f()); }
@@ -219,6 +220,83 @@ function revealBtn(label, content, onShow) { const box = $("div", { cls: "ans", 
   const b = $("button", { on: { click: () => { box.hidden = false; b.disabled = true; onShow && onShow(); } } }, label); return [b, box]; }
 function feedbackText(ok, txt) { return ["fb " + (ok ? "ok" : "bad"), txt]; }
 
+
+// ---------------------------------------------------------------- YouGlish (new words only; loaded on tap, Vietnamese clips)
+// Official widget: https://youglish.com/public/emb/widget.js  — fetch(query, "vietnamese")
+const YG_COMPONENTS = 8 + 16 + 64; // caption + speed + control panel (no search bar, so the language stays Vietnamese)
+let ygWait = null, ygWidget = null, ygPanel = null, ygStatus = null, ygCurrent = "";
+function ygQueries(front) {
+  const parts = [];
+  for (let alt of String(front || "").split("/")) {
+    alt = alt.replace(/\([^)]*\)/g, " ").replace(/[()]/g, " ").replace(/\.\.\.|…|\+/g, " ").replace(/\s+/g, " ").trim();
+    if (alt) parts.push(alt);
+  }
+  return parts.filter((p, i) => !parts.some((q, j) => j !== i && q !== p && new RegExp("(^|\\s)" + p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\s|$)").test(q)));
+}
+function ygUrl(q) { return "https://youglish.com/pronounce/" + encodeURIComponent(q) + "/vietnamese"; }
+function loadYG() {
+  if (window.YG) return Promise.resolve(window.YG);
+  if (ygWait) return ygWait;
+  ygWait = new Promise((resolve, reject) => {
+    const prev = window.onYouglishAPIReady;
+    let done = false;
+    const ok = () => { if (done) return; done = true; if (typeof prev === "function") try { prev(); } catch (_) {} resolve(window.YG); };
+    window.onYouglishAPIReady = ok;
+    const s = document.createElement("script");
+    s.src = "https://youglish.com/public/emb/widget.js"; s.async = true;
+    s.onerror = () => { if (done) return; done = true; ygWait = null; reject(new Error("yg")); };
+    document.head.appendChild(s);
+  });
+  return ygWait;
+}
+function pauseYG() { try { if (ygWidget) ygWidget.pause(); } catch (_) {} }
+function closeYG() {
+  pauseYG();
+  if (ygPanel) ygPanel.hidden = true;
+  document.querySelectorAll(".ygbtn.on").forEach(b => b.classList.remove("on"));
+  ygCurrent = "";
+}
+function openYG(btn, q) {
+  if (AP && !AP.paused) { AP.pause(); AU.stopAt = null; AU.owner = null; emit(); }
+  if (ygCurrent === q && ygPanel && !ygPanel.hidden && btn.classList.contains("on")) { closeYG(); return; }
+  document.querySelectorAll(".ygbtn.on").forEach(b => b.classList.remove("on"));
+  btn.classList.add("on"); ygCurrent = q;
+  const body = (btn.closest(".vrow") || btn.parentElement).querySelector(".body") || btn.parentElement;
+  if (!ygPanel) {
+    ygStatus = $("div", { cls: "mut ygstatus" });
+    ygPanel = $("div", { cls: "ygpanel", id: "yg-panel" },
+      $("div", { cls: "ygmeta" }, ygStatus, $("div", {},
+        $("a", { href: ygUrl(q), target: "_blank", rel: "noopener noreferrer", id: "yg-open" }, "Mở trang YouGlish"),
+        " ", $("button", { cls: "mini", type: "button", on: { click: ev => { ev.stopPropagation(); closeYG(); } } }, "Đóng"))),
+      $("div", { id: "yg-widget" }));
+  }
+  ygPanel.querySelector("#yg-open").href = ygUrl(q);
+  ygStatus.className = "mut ygstatus";
+  ygStatus.textContent = "Đang mở clip cho «" + q + "»…";
+  ygPanel.hidden = false;
+  body.append(ygPanel);
+  const fail = msg => { if (ygCurrent === q) { ygStatus.className = "mut ygstatus"; ygStatus.textContent = msg || "Không mở được clip tại đây. Hãy mở trang YouGlish."; } };
+  loadYG().then(YG => {
+    if (ygCurrent !== q) return;
+    if (!ygWidget) {
+      ygWidget = new YG.Widget("yg-widget", { components: YG_COMPONENTS, restrictionMode: 1, autoStart: 1,
+        events: {
+          onFetchDone: e => { const n = e && (e.totalResult != null ? e.totalResult : e.total);
+            if (!n) ygStatus.textContent = "Không tìm thấy clip cho «" + ygCurrent + "». Bạn có thể thử mở trang YouGlish.";
+            else ygStatus.textContent = n + " clip cho «" + ygCurrent + "»."; },
+          onError: () => fail("Không mở được clip tại đây. Hãy mở trang YouGlish.")
+        } });
+    }
+    ygWidget.fetch(q, "vietnamese");
+  }).catch(() => fail("Không mở được clip tại đây. Hãy mở trang YouGlish."));
+}
+function ygButtons(word) {
+  const qs = ygQueries(word); if (!qs.length) return [];
+  const multi = qs.length > 1;
+  return qs.map(q => $("button", { cls: "mini ygbtn", type: "button", "data-yg": q, "aria-label": "YouGlish: " + q,
+    on: { click: ev => { ev.stopPropagation(); openYG(ev.currentTarget, q); } } }, multi ? "▶ " + q : "▶ YouGlish"));
+}
+
 // ---- Phần 1 · Từ vựng
 function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab) || [];
   const segOf = w => { const i = L.vocab_script.findIndex(v => v.w === w); return i >= 0 ? vs[i] : null; };
@@ -226,13 +304,15 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
   pane.append(player("vocab", "🎧 Âm thanh từ vựng: từ → khoảng lặng → câu ví dụ") || "");
   pane.append($("details", {}, $("summary", {}, "📝 Bản viết: âm thanh từ vựng"),
     $("div", { cls: "card" }, L.vocab_script.map((r, i) => $("div", { cls: "vrow" }, $("span", { cls: "n" }, i + 1), $("div", { cls: "body" }, $("div", { cls: "w" }, r.w), r.ex ? $("div", { cls: "ex" }, r.ex) : null))))));
-  const table = rows => $("div", { cls: "card" }, rows.map(r => { const sg = segOf(r.w);
-    return $("div", { cls: "vrow" }, $("span", { cls: "n" }, r.n), $("div", { cls: "body" },
-      $("div", {}, $("span", { cls: "w" }, r.w), sg ? segBtn("vocab", sg.w, "▶", "Nghe từ", "vw:" + r.n) : null),
+  const table = (rows, yg) => $("div", { cls: "card" }, rows.map(r => { const sg = segOf(r.w);
+    return $("div", { cls: "vrow", "data-word": r.w }, $("span", { cls: "n" }, r.n), $("div", { cls: "body" },
+      $("div", {}, $("span", { cls: "w" }, r.w), sg ? segBtn("vocab", sg.w, "▶", "Nghe từ", "vw:" + r.n) : null, yg ? ygButtons(r.w) : null),
       L.has_defs && r.def ? $("div", { cls: "def" }, r.def) : null,
       r.ex ? $("div", { cls: "ex" }, $("i", {}, r.ex), sg && sg.ex ? segBtn("vocab", sg.ex, "▶", "Nghe câu ví dụ", "ve:" + r.n) : null) : null)); }));
   const tables = $("div", { hidden: !!S.hideTables },
-    $("h3", {}, `A. Từ mới (${L.new.length})`), table(L.new), $("h3", {}, `B. Ôn tập (${L.review.length})`), table(L.review));
+    $("h3", {}, `A. Từ mới (${L.new.length})`),
+    $("p", { cls: "mut" }, "Chạm «▶ YouGlish» để xem từ được dùng trong lời nói thật. Clip chỉ tải khi bạn chạm."),
+    table(L.new, true), $("h3", {}, `B. Ôn tập (${L.review.length})`), table(L.review, false));
   const tgl = $("button", { id: "tglTables", on: { click: () => { S.hideTables = !S.hideTables; tables.hidden = S.hideTables; tgl.textContent = S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ"; save(); } } }, S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ");
   pane.append($("p", { cls: "mut" }, "Học khoảng 4 phút, rồi ẩn bảng từ trước khi làm bài."), tgl, tables);
 
@@ -435,5 +515,5 @@ function resultTab(pane) { const { L, S } = CUR;
   pane.append(khoBox());
   pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
 
-window.__test = { norm, checkWord, accepted, hintOf, lcsDiff, words, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+window.__test = { norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
 boot();

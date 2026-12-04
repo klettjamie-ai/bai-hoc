@@ -73,3 +73,10 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--acc2);font-weight:600;mi
 .steps{padding-left:1.2em}.steps li{margin:3px 0}
 .foot{margin-top:30px;text-align:center}
 .toggle button{white-space:nowrap;flex:0 0 auto}
+
+.ygbtn{background:#fff4ea;border-color:#e8c8b0;color:#8a4a3a;font-weight:600}
+.ygbtn.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.ygpanel{margin-top:10px;padding:10px 0 0;border-top:1px solid #f4ebe5}
+.ygmeta{display:flex;justify-content:space-between;gap:8px;align-items:flex-start;margin-bottom:8px}
+.ygmeta a{color:var(--acc2);font-weight:600;text-decoration:none}
+.ygpanel iframe{max-width:100%;min-height:200px;border:0}
