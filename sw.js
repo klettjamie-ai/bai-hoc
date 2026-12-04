@@ -1,7 +1,7 @@
 // Bài học service worker. Encrypted lesson files are content-addressed (random name per version) -> cache-first.
 // App shell, data/index.bin and data/meta.json -> network-first with cache fallback (works offline).
-const C = "baihoc-v4";
-const SHELL = ["./", "index.html", "app.js?v=4", "style.css?v=4", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
+const C = "baihoc-v5";
+const SHELL = ["./", "index.html", "app.js?v=5", "style.css?v=5", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(SHELL)).catch(() => {})); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith("baihoc-") && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {

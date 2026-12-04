@@ -1,7 +1,7 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
 // from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 4;
+const VERSION = 5;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
