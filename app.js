@@ -1,7 +1,7 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
 // from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 6;
+const VERSION = 7;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -14,6 +14,7 @@ const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v == nu
 const appEl = document.getElementById("app"), topEl = document.getElementById("top");
 const sheetEl = document.getElementById("sheet"), toastEl = document.getElementById("toast");
 let toastT; function toast(msg, ms = 2200) { toastEl.textContent = msg; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => toastEl.hidden = true, ms); }
+const verBadge = () => $("div", { id: "ver", cls: "ver" }, "Phiên bản " + VERSION);
 
 // ---------------------------------------------------------------- crypto
 const te = new TextEncoder(), td = new TextDecoder();
@@ -21,7 +22,7 @@ const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const b64e = u => { let s = ""; new Uint8Array(u).forEach(b => s += String.fromCharCode(b)); return btoa(s); };
 const normPw = s => (s || "").normalize("NFC").trim().toLowerCase();
 let META = null, KEY = null, AAD = null, INDEX = null;
-async function getMeta() { const r = await fetch("data/meta.json", { cache: "no-cache" }); if (!r.ok) throw new Error("meta");
+async function getMeta() { const r = await fetch("data/meta.json", { cache: "no-store" }); if (!r.ok) throw new Error("meta");
   META = await r.json(); AAD = te.encode(META.aad); return META; }
 async function deriveRaw(pw) {
   const base = await crypto.subtle.importKey("raw", te.encode(normPw(pw)), "PBKDF2", false, ["deriveBits"]);
@@ -155,8 +156,24 @@ function hideSheet() { sheetEl.hidden = true; }
 document.addEventListener("click", ev => { if (!sheetEl.hidden && !sheetEl.contains(ev.target) && !ev.target.classList.contains("gw")) hideSheet(); }, true);
 
 // ---------------------------------------------------------------- boot / unlock
+function watchSW() {
+  if (!("serviceWorker" in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloaded || !hadController) return;
+    reloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    const poke = () => { try { reg.update(); } catch (_) {} };
+    poke();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poke(); });
+    window.addEventListener("focus", poke);
+  }).catch(() => {});
+}
 async function boot() {
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  watchSW();
   try { await getMeta(); } catch (e) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không kết nối được. Hãy thử lại khi có mạng.")); return; }
   const saved = LS.get("bh.key", null);
   if (saved && saved.salt === META.salt) { try { KEY = await tryKey(b64d(saved.k)); } catch (_) { KEY = null; } }
@@ -171,7 +188,7 @@ function showUnlock(msg) {
     catch (_) { err.className = "fb bad"; err.textContent = "Mật khẩu không đúng. Thử lại nhé."; btn.disabled = false; } };
   const btn = $("button", { cls: "pri", id: "unlock", on: { click: go } }, "Mở khoá");
   inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png", alt: "" }), $("h2", {}, "Bài học tiếng Việt"),
+  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=7", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
     $("p", { cls: "mut" }, "Nhập mật khẩu một lần. Ứng dụng sẽ nhớ trên điện thoại này."), inp, btn, err)); }
 
 async function route() {
@@ -187,9 +204,9 @@ const stKey = d => "bh.s." + d;
 function lessonStats(d, nD) { const S = LS.get(stKey(d), null); if (!S) return null;
   const done = Object.values(S.D || {}).filter(x => x.done).length; return { done, nD, sent: S.sent }; }
 async function showLibrary() {
-  topEl.innerHTML = ""; topEl.append($("div", { cls: "bar" }, $("h1", {}, "📚 Thư viện bài học")));
+  topEl.innerHTML = ""; topEl.append($("div", { cls: "bar" }, $("h1", {}, "📚 Thư viện bài học"), verBadge()));
   if (!INDEX || !appEl.querySelector(".lib")) { appEl.innerHTML = ""; appEl.append($("p", { cls: "mut center" }, "Đang tải…")); }
-  try { INDEX = await fetchJSON("index.bin", { cache: "no-cache" }); }
+  try { INDEX = await fetchJSON("index.bin", { cache: "no-store" }); }
   catch (e) { if (!INDEX) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không tải được danh sách bài học. Hãy thử lại khi có mạng.")); return; } }
   if (CUR) return;
   appEl.innerHTML = "";
@@ -205,7 +222,7 @@ async function showLibrary() {
   appEl.append($("p", { cls: "mut" }, `${INDEX.lessons.length} bài · bài mới xuất hiện ở đây mỗi cuối tuần.`), list,
     $("div", { cls: "foot mut" }, $("button", { cls: "ghost", on: { click: () => location.reload() } }, "🔄 Tải lại"),
       $("button", { cls: "ghost", on: { click: () => { if (confirm("Khoá ứng dụng? Lần sau bạn sẽ cần nhập lại mật khẩu.")) { LS.del("bh.key"); KEY = null; route(); } } } }, "🔒 Khoá"),
-      $("div", {}, "phiên bản " + VERSION))); }
+      $("div", { id: "ver-foot", cls: "ver" }, "Phiên bản " + VERSION))); }
 
 // ---------------------------------------------------------------- lesson
 let CUR = null;   // { date, L, S, tabs: {id: pane}, upd: [] }
@@ -213,7 +230,7 @@ const TABS = [["tu-vung", "Từ vựng"], ["nghe", "Nghe"], ["nghe-dan", "Nghe d
 async function openLesson(date, tab) {
   if (!CUR || CUR.date !== date) {
     stopAudio(); AU.subs.clear();
-    if (!INDEX) { try { INDEX = await fetchJSON("index.bin", { cache: "no-cache" }); } catch (_) {} }
+    if (!INDEX) { try { INDEX = await fetchJSON("index.bin", { cache: "no-store" }); } catch (_) {} }
     const meta = INDEX && INDEX.lessons.find(l => l.date === date);
     if (!meta) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không tìm thấy bài này."), $("button", { on: { click: () => go("#/") } }, "← Thư viện")); return; }
     appEl.innerHTML = ""; appEl.append($("p", { cls: "mut center" }, "Đang mở bài học…"));
@@ -241,7 +258,7 @@ function renderLesson() {
   topEl.innerHTML = "";
   const sgOk = !!(L.seg && L.seg.listening_normal);
   const tabs = TABS.filter(([id]) => (id !== "ngu-phap" || L.G) && (!["nghe-dan", "noi-theo"].includes(id) || sgOk) && (id !== "luyen-noi" || (L.speak && L.speak.length)));
-  topEl.append($("div", { cls: "bar" }, $("button", { cls: "ghost", id: "back", on: { click: () => go("#/") } }, "‹ Thư viện"), $("h1", {}, dateVi(date))),
+  topEl.append($("div", { cls: "bar" }, $("button", { cls: "ghost", id: "back", on: { click: () => go("#/") } }, "‹ Thư viện"), $("h1", {}, dateVi(date)), verBadge()),
     $("nav", { cls: "tabs" }, tabs.map(([id, label]) => $("button", { cls: "tab", "data-tab": id, on: { click: () => go(`#/d/${date}/${id}`, true) } }, label))));
   appEl.innerHTML = "";
   const head = $("div", {}, $("h2", { style: "margin-top:.4em" }, L.topic), $("p", { cls: "mut" }, "Khoảng 30 phút · " + (L.times || "")));
@@ -727,5 +744,5 @@ function resultTab(pane) { const { L, S } = CUR;
   pane.append(khoBox());
   pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
 
-window.__test = { fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+window.__test = { VERSION, watchSW, fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
 boot();

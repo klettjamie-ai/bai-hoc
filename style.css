@@ -7,9 +7,9 @@ header{position:sticky;top:0;z-index:5;background:rgba(255,246,239,.94);backdrop
 header:empty{display:none}
 .bar{display:flex;align-items:center;gap:8px;max-width:720px;margin:0 auto;padding:6px 10px}
 .bar h1{font-size:1.05em;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tabs{display:flex;gap:4px;overflow-x:auto;max-width:720px;margin:0 auto;padding:0 8px 8px;scrollbar-width:none}
-.tabs::-webkit-scrollbar{display:none}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;max-width:720px;margin:0 auto;padding:0 8px 8px;overflow:visible}
 .tab{flex:0 0 auto;border-radius:999px;padding:6px 13px;min-height:36px;background:#fff;border:1px solid var(--bd);font-size:.92em}
+.ver{font-size:.75em;color:var(--mut);white-space:nowrap;flex:0 0 auto;font-weight:500;padding:0 4px}
 .tab.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 h2{font-size:1.25em;margin:1.2em 0 .3em}h3{font-size:1.05em;margin:1.3em 0 .4em;color:var(--acc)}
 .mut{color:var(--mut);font-size:.92em}.center{text-align:center}
