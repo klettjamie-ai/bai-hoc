@@ -1,10 +1,10 @@
-// Bài học service worker (v8).
+// Bài học service worker (v9).
 // Encrypted lesson files are content-addressed (random name per version) → cache-first.
 // Shell, navigations, data/index.bin and data/meta.json → network-first with {cache:'no-store'}
 // so GitHub Pages' Cache-Control: max-age=600 cannot keep a stale index.html (which would still
 // point at app.js?v=5 / v=6). Falls back to the SW cache when offline.
-const C = "baihoc-v8";
-const SHELL = ["./", "index.html", "app.js?v=8", "style.css?v=8", "manifest.webmanifest?v=8", "icon-180.png?v=7", "icon-192.png?v=7", "icon-512.png?v=7", "icon-512-maskable.png?v=7"];
+const C = "baihoc-v9";
+const SHELL = ["./", "index.html", "app.js?v=9", "style.css?v=9", "manifest.webmanifest?v=9", "icon-180.png?v=9", "icon-192.png?v=9", "icon-512.png?v=9", "icon-512-maskable.png?v=9", "favicon-32.png?v=9"];
 const net = r => fetch(typeof r === "string" ? r : r, { cache: "no-store" });
 
 self.addEventListener("install", e => {
