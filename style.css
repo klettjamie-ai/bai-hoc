@@ -92,3 +92,29 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--acc2);font-weight:600;mi
 .clip .ply{flex:0 0 auto;color:var(--acc);font-weight:700}
 .clip:active{background:var(--soft)}
 .clipnone{font-size:.9em}
+/* v6: Nghe dần · Nói theo · Luyện nói */
+.seg3{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.pbtn{flex:1 1 0;min-height:44px;white-space:nowrap}
+.pbtn.on{background:var(--acc,#2a6);color:#fff;border-color:transparent}
+.pbtn.done:not(.on)::after{content:" ✓"}
+.fadepass .story .say{line-height:1.9}
+button.blank{display:inline-block;min-height:30px;padding:0 6px;margin:0 2px;border:0;border-bottom:2px dashed currentColor;border-radius:4px;background:rgba(127,127,127,.15);font:inherit;color:inherit;vertical-align:baseline}
+button.blank.open{border-bottom-style:solid;background:rgba(80,170,110,.18)}
+.shset select{width:100%;min-height:44px;margin:8px 0;font:inherit}
+label.chk{display:flex;align-items:center;gap:8px;min-height:40px}
+label.chk input{width:22px;height:22px}
+.shctl{border-width:2px}
+.shsay{font-size:1.15em;line-height:1.6;margin:6px 0;min-height:1.6em}
+.shstat{min-height:1.4em;margin:4px 0}
+.gapbar{height:8px;border-radius:4px;background:rgba(127,127,127,.2);overflow:hidden;margin:6px 0 10px}
+.gapbar i{display:block;height:100%;width:0;background:var(--acc,#2a6);transition:width .2s linear}
+.shbtns{display:flex;gap:6px;flex-wrap:wrap}
+.shbtns button{min-height:48px;min-width:48px}
+.shbtns .big{flex:1 1 auto}
+.shcmp{margin-top:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.shlist .line{cursor:pointer}
+.shlist .line.done .sp::after{content:" ✓"}
+.recw{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+button.rec.on{background:#c33;color:#fff;border-color:transparent}
+.sprec{margin:6px 0}
+.small{font-size:.85em}
