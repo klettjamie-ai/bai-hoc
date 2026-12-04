@@ -86,3 +86,9 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--acc2);font-weight:600;mi
 .ygmeta{flex-wrap:wrap}
 .yghint{margin:0 0 8px;font-size:.92em}
 #yg-panel .ygContainer{z-index:1!important}
+.clips{margin-top:8px}
+.cliphead{margin-bottom:4px}
+.clip{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:8px 10px;margin:4px 0;border:1px solid #e8c8b0;border-radius:12px;background:#fff8f2;color:var(--ink)!important;text-decoration:none;font-size:.95em;line-height:1.4}
+.clip .ply{flex:0 0 auto;color:var(--acc);font-weight:700}
+.clip:active{background:var(--soft)}
+.clipnone{font-size:.9em}

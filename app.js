@@ -1,7 +1,7 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
 // from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 3;
+const VERSION = 4;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -224,7 +224,7 @@ function feedbackText(ok, txt) { return ["fb " + (ok ? "ok" : "bad"), txt]; }
 // ---------------------------------------------------------------- YouGlish (new words only; loaded on tap, Vietnamese clips)
 // Official widget: https://youglish.com/public/emb/widget.js  — fetch(query, "vietnamese")
 const YG_COMPONENTS = 8 + 16 + 64; // caption + speed + control panel (no search bar, so the language stays Vietnamese)
-let ygWait = null, ygWidget = null, ygPanel = null, ygStatus = null, ygCurrent = "";
+let ygWait = null, ygWidget = null, ygPanel = null, ygCurrent = "", ygSeq = 0;
 function ygQueries(front) {
   const parts = [];
   for (let alt of String(front || "").split("/")) {
@@ -235,14 +235,7 @@ function ygQueries(front) {
 }
 function ygUrl(q) { return "https://youglish.com/pronounce/" + encodeURIComponent(q) + "/vietnamese"; }
 function ytUrl(id, start) {
-  return "https://www.youtube.com/watch?v=" + encodeURIComponent(id) + (start ? "&t=" + Math.max(0, Math.floor(start)) + "s" : "");
-}
-function markYgIframes() {
-  if (!ygPanel) return;
-  ygPanel.querySelectorAll("iframe").forEach(f => {
-    if (f.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin")
-      f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-  });
+  return "https://www.youtube.com/watch?v=" + encodeURIComponent(id) + (start != null && start !== "" && isFinite(+start) ? "&t=" + Math.max(0, Math.floor(+start)) + "s" : "");
 }
 function loadYG() {
   if (window.YG) return Promise.resolve(window.YG);
@@ -260,64 +253,65 @@ function loadYG() {
   return ygWait;
 }
 function pauseYG() { try { if (ygWidget) ygWidget.pause(); } catch (_) {} }
-function closeYG() {
+// Every tap builds a brand-new panel + widget inside the tapped word's own row (a moved iframe reloads with its old
+// query, which is how one word's button used to show another word's clips). Nothing is reused between words.
+function destroyYG() {
   pauseYG();
-  if (ygPanel) ygPanel.hidden = true;
+  try { if (ygWidget) ygWidget.close(); } catch (_) {}
+  ygWidget = null;
+  if (ygPanel) { ygPanel.remove(); ygPanel = null; }
   document.querySelectorAll(".ygbtn.on").forEach(b => b.classList.remove("on"));
   ygCurrent = "";
 }
 function openYG(btn, q) {
   if (AP && !AP.paused) { AP.pause(); AU.stopAt = null; AU.owner = null; emit(); }
-  if (ygCurrent === q && ygPanel && !ygPanel.hidden && btn.classList.contains("on")) { closeYG(); return; }
-  document.querySelectorAll(".ygbtn.on").forEach(b => b.classList.remove("on"));
+  if (ygCurrent === q && btn.classList.contains("on")) { destroyYG(); return; }
+  destroyYG();
+  const row = btn.closest(".vrow"), word = row ? row.dataset.word : q;
+  const body = (row && row.querySelector(".body")) || btn.parentElement;
   btn.classList.add("on"); ygCurrent = q;
-  const body = (btn.closest(".vrow") || btn.parentElement).querySelector(".body") || btn.parentElement;
-  if (!ygPanel) {
-    ygStatus = $("div", { cls: "mut ygstatus" });
-    const yt = $("a", { href: "#", target: "_blank", rel: "noopener", id: "yg-yt", hidden: true }, "Mở trên YouTube");
-    ygPanel = $("div", { cls: "ygpanel", id: "yg-panel" },
-      $("p", { cls: "mut yghint" }, "Nếu clip không phát được trên máy này, hãy mở trên YouGlish hoặc YouTube."),
-      $("div", { cls: "ygmeta" }, ygStatus, $("div", { cls: "yglinks" },
-        $("a", { href: ygUrl(q), target: "_blank", rel: "noopener", id: "yg-open" }, "Mở trên YouGlish"),
-        yt,
-        $("button", { cls: "mini", type: "button", on: { click: ev => { ev.stopPropagation(); closeYG(); } } }, "Đóng"))),
-      $("div", { id: "yg-widget" }));
-    new MutationObserver(markYgIframes).observe(ygPanel, { childList: true, subtree: true });
-  }
-  ygPanel.querySelector("#yg-open").href = ygUrl(q);
-  const yt = ygPanel.querySelector("#yg-yt"); yt.hidden = true; yt.removeAttribute("href"); yt.href = "#";
-  ygStatus.className = "mut ygstatus";
-  ygStatus.textContent = "Đang mở clip cho «" + q + "»…";
-  ygPanel.hidden = false;
-  body.append(ygPanel);
-  const fail = msg => { if (ygCurrent === q) { ygStatus.className = "mut ygstatus"; ygStatus.textContent = msg || "Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube."; } };
+  const id = "yg-w-" + (++ygSeq);
+  const status = $("div", { cls: "mut ygstatus" }, "Đang mở clip cho «" + q + "»…");
+  const yt = $("a", { href: "#", target: "_blank", rel: "noopener", id: "yg-yt", hidden: true }, "Mở trên YouTube");
+  const panel = $("div", { cls: "ygpanel", id: "yg-panel", "data-q": q, "data-word": word },
+    $("p", { cls: "mut yghint" }, "Nếu clip không phát được trên máy này, hãy mở trên YouGlish hoặc YouTube."),
+    $("div", { cls: "ygmeta" }, status, $("div", { cls: "yglinks" },
+      $("a", { href: ygUrl(q), target: "_blank", rel: "noopener", id: "yg-open", "data-q": q }, "Mở trên YouGlish"), yt,
+      $("button", { cls: "mini", type: "button", on: { click: ev => { ev.stopPropagation(); destroyYG(); } } }, "Đóng"))),
+    $("div", { id }));
+  ygPanel = panel;
+  const mark = () => panel.querySelectorAll("iframe").forEach(f => { if (f.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin") f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin"); });
+  new MutationObserver(mark).observe(panel, { childList: true, subtree: true });
+  body.append(panel);
+  const fail = msg => { if (ygPanel === panel) { status.textContent = msg || "Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube."; } };
   loadYG().then(YG => {
-    if (ygCurrent !== q) return;
-    if (!ygWidget) {
-      ygWidget = new YG.Widget("yg-widget", { components: YG_COMPONENTS, restrictionMode: 1, autoStart: 1,
-        events: {
-          onFetchDone: e => { const n = e && (e.totalResult != null ? e.totalResult : e.total);
-            if (!n) ygStatus.textContent = "Không tìm thấy clip cho «" + ygCurrent + "». Bạn có thể thử mở trên YouGlish.";
-            else ygStatus.textContent = n + " clip cho «" + ygCurrent + "».";
-            markYgIframes(); },
-          onVideoChange: e => {
-            const a = ygPanel && ygPanel.querySelector("#yg-yt");
-            const id = e && e.video;
-            if (a && id) { a.href = ytUrl(id, e.start || e.startTime); a.hidden = false; }
-            else if (a) { a.hidden = true; }
-            markYgIframes();
-          },
-          onError: () => fail("Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube.")
-        } });
-    }
-    ygWidget.fetch(q, "vietnamese");
+    if (ygPanel !== panel) return;                       // user already moved on
+    const w = new YG.Widget(id, { components: YG_COMPONENTS, restrictionMode: 1, autoStart: 1,
+      events: {
+        onFetchDone: e => { if (ygPanel !== panel) return; const n = e && (e.totalResult != null ? e.totalResult : e.total);
+          status.textContent = n ? n + " clip cho «" + q + "»." : "Không tìm thấy clip cho «" + q + "». Bạn có thể thử mở trên YouGlish."; mark(); },
+        onVideoChange: e => { if (ygPanel !== panel) return; const idv = e && e.video;
+          if (idv) { yt.href = ytUrl(idv, e.start || e.startTime); yt.hidden = false; } else yt.hidden = true; mark(); },
+        onError: () => fail("Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube.")
+      } });
+    ygWidget = w; w.fetch(q, "vietnamese");
   }).catch(() => fail("Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube."));
 }
 function ygButtons(word) {
   const qs = ygQueries(word); if (!qs.length) return [];
   const multi = qs.length > 1;
-  return qs.map(q => $("button", { cls: "mini ygbtn", type: "button", "data-yg": q, "aria-label": "YouGlish: " + q,
-    on: { click: ev => { ev.stopPropagation(); openYG(ev.currentTarget, q); } } }, multi ? "▶ " + q : "▶ YouGlish"));
+  return qs.map(q => $("button", { cls: "mini ygbtn", type: "button", "data-yg": q, "data-word": word, "aria-label": "YouGlish: " + q,
+    on: { click: ev => { ev.stopPropagation(); openYG(ev.currentTarget, q); } } }, multi ? "▶ YouGlish: " + q : "▶ YouGlish"));
+}
+// Pre-resolved real-speech clips (resolved on the box at publish time): plain links, no iframe.
+function clipBlock(r, L) {
+  const c = L.clips && L.clips[r.w]; const items = (c && c.clips) || [];
+  const box = $("div", { cls: "clips", "data-clips-for": r.w });
+  if (!items.length) { box.append($("div", { cls: "mut clipnone" }, "Chưa có clip có sẵn cho từ này. Bạn có thể thử «▶ YouGlish».")); return box; }
+  box.append($("div", { cls: "mut cliphead" }, "🎬 Nghe người thật nói (mở trên YouTube):"));
+  items.forEach(it => box.append($("a", { cls: "clip", href: ytUrl(it.v, it.t), target: "_blank", rel: "noopener", "data-word": r.w, "data-v": it.v, "data-t": it.t },
+    $("span", { cls: "ply" }, "▶"), $("span", { cls: "cap" }, it.cap))));
+  return box;
 }
 
 // ---- Phần 1 · Từ vựng
@@ -331,10 +325,11 @@ function vocabTab(pane) { const { L, S } = CUR; const vs = (L.seg && L.seg.vocab
     return $("div", { cls: "vrow", "data-word": r.w }, $("span", { cls: "n" }, r.n), $("div", { cls: "body" },
       $("div", {}, $("span", { cls: "w" }, r.w), sg ? segBtn("vocab", sg.w, "▶", "Nghe từ", "vw:" + r.n) : null, yg ? ygButtons(r.w) : null),
       L.has_defs && r.def ? $("div", { cls: "def" }, r.def) : null,
-      r.ex ? $("div", { cls: "ex" }, $("i", {}, r.ex), sg && sg.ex ? segBtn("vocab", sg.ex, "▶", "Nghe câu ví dụ", "ve:" + r.n) : null) : null)); }));
+      r.ex ? $("div", { cls: "ex" }, $("i", {}, r.ex), sg && sg.ex ? segBtn("vocab", sg.ex, "▶", "Nghe câu ví dụ", "ve:" + r.n) : null) : null,
+      yg ? clipBlock(r, L) : null)); }));
   const tables = $("div", { hidden: !!S.hideTables },
     $("h3", {}, `A. Từ mới (${L.new.length})`),
-    $("p", { cls: "mut" }, "Chạm «▶ YouGlish» để xem từ được dùng trong lời nói thật. Clip chỉ tải khi bạn chạm."),
+    $("p", { cls: "mut" }, "Chạm vào câu có ▶ để nghe từ trong lời nói thật (mở trên YouTube). Nút «▶ YouGlish» mở thêm clip ngay trong trang; clip chỉ tải khi bạn chạm."),
     table(L.new, true), $("h3", {}, `B. Ôn tập (${L.review.length})`), table(L.review, false));
   const tgl = $("button", { id: "tglTables", on: { click: () => { S.hideTables = !S.hideTables; tables.hidden = S.hideTables; tgl.textContent = S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ"; save(); } } }, S.hideTables ? "👁 Hiện bảng từ" : "🙈 Ẩn bảng từ");
   pane.append($("p", { cls: "mut" }, "Học khoảng 4 phút, rồi ẩn bảng từ trước khi làm bài."), tgl, tables);
