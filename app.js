@@ -1,7 +1,9 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
-// from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 7;
+// from the passphrase (PBKDF2) and kept only on this device (IndexedDB, non-extractable CryptoKey).
+// An unlock link  <app url>#k=<passphrase>  derives + saves the key, then the fragment is stripped
+// (fragments never reach the server). Vietnamese-only UI.
+const VERSION = 8;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -34,6 +36,29 @@ async function fetchBin(name, opts) { const r = await fetch("data/" + name, opts
   return decryptWith(KEY, await r.arrayBuffer()); }
 async function fetchJSON(name, opts) { return JSON.parse(td.decode(await fetchBin(name, opts))); }
 async function tryKey(raw) { const k = await aesKey(raw); await decryptWith(k, b64d(META.check)); return k; }
+
+// ---- key store: a non-extractable AES CryptoKey in IndexedDB (raw bytes in localStorage only if IndexedDB is unavailable)
+const KS = {
+  db() { return new Promise((res, rej) => { try { const q = indexedDB.open("baihoc", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("k"); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); } catch (e) { rej(e); } }); },
+  async idb(mode, f) { const db = await KS.db(); try { return await new Promise((res, rej) => { const t = db.transaction("k", mode), r = f(t.objectStore("k"));
+    t.oncomplete = () => res(r && r.result); t.onerror = t.onabort = () => rej(t.error); }); } finally { db.close(); } },
+  async save(raw) { const k = await aesKey(raw); let ok = false;
+    try { await KS.idb("readwrite", st => st.put({ salt: META.salt, key: k }, "key")); ok = true; } catch (_) {}
+    if (ok) LS.del("bh.key"); else LS.set("bh.key", { salt: META.salt, k: b64e(raw) });
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (_) {} },
+  async load() { let v = null;
+    try { v = await KS.idb("readonly", st => st.get("key")); } catch (_) {}
+    if (v && v.salt === META.salt && v.key) { try { await decryptWith(v.key, b64d(META.check)); return v.key; } catch (_) {} }
+    const old = LS.get("bh.key", null);   // keys saved by earlier versions: migrate into IndexedDB
+    if (old && old.salt === META.salt) { try { const k = await tryKey(b64d(old.k)); await KS.save(b64d(old.k)); return k; } catch (_) {} }
+    return null; },
+  async forget() { try { await KS.idb("readwrite", st => st.delete("key")); } catch (_) {} LS.del("bh.key"); } };
+/** Accepts a plain passphrase or a whole unlock link (…#k=<passphrase>) and returns the passphrase. */
+function pwFrom(text) { const t = (text || "").trim(), i = t.indexOf("#k=");
+  if (i < 0) return t; try { return decodeURIComponent(t.slice(i + 3).replace(/\+/g, " ")); } catch (_) { return t.slice(i + 3); } }
+async function unlockWith(pw) { const raw = await deriveRaw(pw); const k = await tryKey(raw); await KS.save(raw); return k; }
+const standalone = () => (navigator.standalone === true) || matchMedia("(display-mode: standalone)").matches;
 
 // ---------------------------------------------------------------- text helpers (tone marks, case, punctuation ignored)
 function norm(s) { return (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d")
@@ -172,24 +197,35 @@ function watchSW() {
     window.addEventListener("focus", poke);
   }).catch(() => {});
 }
+// An unlock link opened while the app is already running (same page, only the # differs): reload so boot() handles it.
+function onHash() { if (/^#k=/.test(location.hash)) return location.reload(); route(); }
 async function boot() {
   watchSW();
   try { await getMeta(); } catch (e) { appEl.innerHTML = ""; appEl.append($("p", { cls: "center mut" }, "Không kết nối được. Hãy thử lại khi có mạng.")); return; }
-  const saved = LS.get("bh.key", null);
-  if (saved && saved.salt === META.salt) { try { KEY = await tryKey(b64d(saved.k)); } catch (_) { KEY = null; } }
-  window.addEventListener("hashchange", route);
+  // unlock link: #k=<passphrase>. Strip it from the address bar first so it never lingers in history.
+  let linkPw = null, linkBad = false;
+  const m = /^#k=(.*)$/s.exec(location.hash);
+  if (m) { try { linkPw = decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (_) { linkPw = m[1]; }
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (_) { location.hash = ""; } }
+  if (linkPw && linkPw.trim()) { try { KEY = await unlockWith(linkPw); if (!standalone()) setTimeout(() => toast("Đã mở khoá. Ứng dụng sẽ nhớ trên máy này.", 3500), 300); } catch (_) { linkBad = true; } }
+  linkPw = null;
+  if (!KEY) { try { KEY = await KS.load(); } catch (_) { KEY = null; } }
+  if (!KEY && linkBad) { window.addEventListener("hashchange", onHash); return showUnlock("Liên kết mở khoá không đúng hoặc đã cũ. Hãy nhập mật khẩu."); }
+  window.addEventListener("hashchange", onHash);
   route(); }
 function showUnlock(msg) {
   topEl.innerHTML = ""; appEl.innerHTML = "";
-  const inp = $("input", { type: "password", id: "pw", autocomplete: "current-password", autocapitalize: "off", autocorrect: "off", spellcheck: "false", placeholder: "Mật khẩu" });
+  const inp = $("input", { type: "password", id: "pw", autocomplete: "current-password", autocapitalize: "off", autocorrect: "off", spellcheck: "false", placeholder: "Mật khẩu hoặc liên kết mở khoá" });
   const err = $("div", { cls: "fb bad", id: "pwerr" }, msg || "");
   const go = async () => { if (!inp.value.trim()) return; btn.disabled = true; err.textContent = "Đang mở khoá…"; err.className = "fb mut";
-    try { const raw = await deriveRaw(inp.value); KEY = await tryKey(raw); LS.set("bh.key", { salt: META.salt, k: b64e(raw) }); route(); }
+    try { KEY = await unlockWith(pwFrom(inp.value)); inp.value = ""; route(); }
     catch (_) { err.className = "fb bad"; err.textContent = "Mật khẩu không đúng. Thử lại nhé."; btn.disabled = false; } };
   const btn = $("button", { cls: "pri", id: "unlock", on: { click: go } }, "Mở khoá");
+  const paste = navigator.clipboard && navigator.clipboard.readText ? $("button", { cls: "ghost", id: "paste", on: { click: async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { inp.value = t; go(); } } catch (_) { err.className = "fb bad"; err.textContent = "Không dán được. Hãy chạm giữ ô nhập và chọn Dán."; } } } }, "📋 Dán liên kết mở khoá") : null;
   inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=7", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
-    $("p", { cls: "mut" }, "Nhập mật khẩu một lần. Ứng dụng sẽ nhớ trên điện thoại này."), inp, btn, err)); }
+    $("p", { cls: "mut" }, "Nhập mật khẩu hoặc dán liên kết mở khoá một lần. Ứng dụng sẽ nhớ trên máy này."), inp, btn, paste ? $("div", { style: "margin-top:8px" }, paste) : null, err, verBadge())); }
 
 async function route() {
   hideSheet();
@@ -221,7 +257,7 @@ async function showLibrary() {
       $("div", { cls: "prog" }, $("i", { style: `width:${pct}%` })))); });
   appEl.append($("p", { cls: "mut" }, `${INDEX.lessons.length} bài · bài mới xuất hiện ở đây mỗi cuối tuần.`), list,
     $("div", { cls: "foot mut" }, $("button", { cls: "ghost", on: { click: () => location.reload() } }, "🔄 Tải lại"),
-      $("button", { cls: "ghost", on: { click: () => { if (confirm("Khoá ứng dụng? Lần sau bạn sẽ cần nhập lại mật khẩu.")) { LS.del("bh.key"); KEY = null; route(); } } } }, "🔒 Khoá"),
+      $("button", { cls: "ghost", id: "forget", on: { click: async () => { if (confirm("Quên khoá trên máy này? Lần sau bạn sẽ cần nhập lại mật khẩu hoặc dùng liên kết mở khoá.")) { await KS.forget(); KEY = null; INDEX = null; route(); } } } }, "🔒 Quên khoá trên máy này"),
       $("div", { id: "ver-foot", cls: "ver" }, "Phiên bản " + VERSION))); }
 
 // ---------------------------------------------------------------- lesson
@@ -744,5 +780,5 @@ function resultTab(pane) { const { L, S } = CUR;
   pane.append(khoBox());
   pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
 
-window.__test = { VERSION, watchSW, fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+window.__test = { VERSION, KS, pwFrom, watchSW, fadeParts, SH, REC, norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
 boot();
