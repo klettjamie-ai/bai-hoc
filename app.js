@@ -3,7 +3,7 @@
 // from the passphrase (PBKDF2) and kept only on this device (IndexedDB, non-extractable CryptoKey).
 // An unlock link  <app url>#k=<passphrase>  derives + saves the key, then the fragment is stripped
 // (fragments never reach the server). Vietnamese-only UI.
-const VERSION = 10;
+const VERSION = 11;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -227,7 +227,7 @@ function showUnlock(msg) {
   const paste = navigator.clipboard && navigator.clipboard.readText ? $("button", { cls: "ghost", id: "paste", on: { click: async () => {
     try { const t = await navigator.clipboard.readText(); if (t) { inp.value = t; go(); } } catch (_) { err.className = "fb bad"; err.textContent = "Không dán được. Hãy chạm giữ ô nhập và chọn Dán."; } } } }, "📋 Dán liên kết mở khoá") : null;
   inp.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=10", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
+  appEl.append($("div", { cls: "unlock" }, $("img", { src: "icon-180.png?v=11", alt: "Bài học" }), $("h2", {}, "Bài học tiếng Việt"),
     $("p", { cls: "mut" }, "Nhập mật khẩu hoặc dán liên kết mở khoá một lần. Ứng dụng sẽ nhớ trên máy này."), inp, btn, paste ? $("div", { style: "margin-top:8px" }, paste) : null, err, verBadge())); }
 
 async function route() {
