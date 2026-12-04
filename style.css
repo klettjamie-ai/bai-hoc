@@ -80,3 +80,9 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--acc2);font-weight:600;mi
 .ygmeta{display:flex;justify-content:space-between;gap:8px;align-items:flex-start;margin-bottom:8px}
 .ygmeta a{color:var(--acc2);font-weight:600;text-decoration:none}
 .ygpanel iframe{max-width:100%;min-height:200px;border:0}
+
+.yglinks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end;flex:0 0 auto}
+.yglinks a{display:inline-flex;align-items:center;min-height:44px;padding:6px 10px;border:1px solid #e8c8b0;border-radius:12px;background:#fff;color:#8a4a3a!important;font-weight:600;text-decoration:none}
+.ygmeta{flex-wrap:wrap}
+.yghint{margin:0 0 8px;font-size:.92em}
+#yg-panel .ygContainer{z-index:1!important}

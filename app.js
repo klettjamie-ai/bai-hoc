@@ -1,7 +1,7 @@
 "use strict";
 // Bài học: private weekend lessons. All lesson data in data/ is AES-GCM encrypted; the key is derived
 // from the passphrase (PBKDF2) and kept only on this device. Vietnamese-only UI.
-const VERSION = 2;
+const VERSION = 3;
 const $ = (t, a = {}, ...kids) => { const e = document.createElement(t);
   for (const [k, v] of Object.entries(a)) { if (v == null || v === false) continue;
     if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
@@ -234,6 +234,16 @@ function ygQueries(front) {
   return parts.filter((p, i) => !parts.some((q, j) => j !== i && q !== p && new RegExp("(^|\\s)" + p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\s|$)").test(q)));
 }
 function ygUrl(q) { return "https://youglish.com/pronounce/" + encodeURIComponent(q) + "/vietnamese"; }
+function ytUrl(id, start) {
+  return "https://www.youtube.com/watch?v=" + encodeURIComponent(id) + (start ? "&t=" + Math.max(0, Math.floor(start)) + "s" : "");
+}
+function markYgIframes() {
+  if (!ygPanel) return;
+  ygPanel.querySelectorAll("iframe").forEach(f => {
+    if (f.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin")
+      f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+  });
+}
 function loadYG() {
   if (window.YG) return Promise.resolve(window.YG);
   if (ygWait) return ygWait;
@@ -264,31 +274,44 @@ function openYG(btn, q) {
   const body = (btn.closest(".vrow") || btn.parentElement).querySelector(".body") || btn.parentElement;
   if (!ygPanel) {
     ygStatus = $("div", { cls: "mut ygstatus" });
+    const yt = $("a", { href: "#", target: "_blank", rel: "noopener", id: "yg-yt", hidden: true }, "Mở trên YouTube");
     ygPanel = $("div", { cls: "ygpanel", id: "yg-panel" },
-      $("div", { cls: "ygmeta" }, ygStatus, $("div", {},
-        $("a", { href: ygUrl(q), target: "_blank", rel: "noopener noreferrer", id: "yg-open" }, "Mở trang YouGlish"),
-        " ", $("button", { cls: "mini", type: "button", on: { click: ev => { ev.stopPropagation(); closeYG(); } } }, "Đóng"))),
+      $("p", { cls: "mut yghint" }, "Nếu clip không phát được trên máy này, hãy mở trên YouGlish hoặc YouTube."),
+      $("div", { cls: "ygmeta" }, ygStatus, $("div", { cls: "yglinks" },
+        $("a", { href: ygUrl(q), target: "_blank", rel: "noopener", id: "yg-open" }, "Mở trên YouGlish"),
+        yt,
+        $("button", { cls: "mini", type: "button", on: { click: ev => { ev.stopPropagation(); closeYG(); } } }, "Đóng"))),
       $("div", { id: "yg-widget" }));
+    new MutationObserver(markYgIframes).observe(ygPanel, { childList: true, subtree: true });
   }
   ygPanel.querySelector("#yg-open").href = ygUrl(q);
+  const yt = ygPanel.querySelector("#yg-yt"); yt.hidden = true; yt.removeAttribute("href"); yt.href = "#";
   ygStatus.className = "mut ygstatus";
   ygStatus.textContent = "Đang mở clip cho «" + q + "»…";
   ygPanel.hidden = false;
   body.append(ygPanel);
-  const fail = msg => { if (ygCurrent === q) { ygStatus.className = "mut ygstatus"; ygStatus.textContent = msg || "Không mở được clip tại đây. Hãy mở trang YouGlish."; } };
+  const fail = msg => { if (ygCurrent === q) { ygStatus.className = "mut ygstatus"; ygStatus.textContent = msg || "Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube."; } };
   loadYG().then(YG => {
     if (ygCurrent !== q) return;
     if (!ygWidget) {
       ygWidget = new YG.Widget("yg-widget", { components: YG_COMPONENTS, restrictionMode: 1, autoStart: 1,
         events: {
           onFetchDone: e => { const n = e && (e.totalResult != null ? e.totalResult : e.total);
-            if (!n) ygStatus.textContent = "Không tìm thấy clip cho «" + ygCurrent + "». Bạn có thể thử mở trang YouGlish.";
-            else ygStatus.textContent = n + " clip cho «" + ygCurrent + "»."; },
-          onError: () => fail("Không mở được clip tại đây. Hãy mở trang YouGlish.")
+            if (!n) ygStatus.textContent = "Không tìm thấy clip cho «" + ygCurrent + "». Bạn có thể thử mở trên YouGlish.";
+            else ygStatus.textContent = n + " clip cho «" + ygCurrent + "».";
+            markYgIframes(); },
+          onVideoChange: e => {
+            const a = ygPanel && ygPanel.querySelector("#yg-yt");
+            const id = e && e.video;
+            if (a && id) { a.href = ytUrl(id, e.start || e.startTime); a.hidden = false; }
+            else if (a) { a.hidden = true; }
+            markYgIframes();
+          },
+          onError: () => fail("Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube.")
         } });
     }
     ygWidget.fetch(q, "vietnamese");
-  }).catch(() => fail("Không mở được clip tại đây. Hãy mở trang YouGlish."));
+  }).catch(() => fail("Không mở được clip tại đây. Hãy mở trên YouGlish hoặc YouTube."));
 }
 function ygButtons(word) {
   const qs = ygQueries(word); if (!qs.length) return [];
@@ -515,5 +538,5 @@ function resultTab(pane) { const { L, S } = CUR;
   pane.append(khoBox());
   pane.append($("div", { cls: "foot" }, $("button", { cls: "ghost", on: { click: () => { if (confirm("Xoá mọi câu trả lời của bài này và làm lại từ đầu?")) { LS.del(stKey(CUR.date)); const d = CUR.date; CUR = null; openLesson(d, "tu-vung"); } } } }, "↺ Làm lại bài này"))); }
 
-window.__test = { norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
+window.__test = { norm, checkWord, accepted, hintOf, lcsDiff, words, ygQueries, ygUrl, ytUrl, khoMsg: () => CUR && khoMsg(), cur: () => CUR, AP, AU };
 boot();
